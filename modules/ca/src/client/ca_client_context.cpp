@@ -689,6 +689,12 @@ unsigned ca_client_context::beaconAnomaliesSinceProgramStart () const
     return this->pServiceContext->beaconAnomaliesSinceProgramStart ( guard );
 }
 
+void ca_client_context::searchHurryUp ()
+{
+    epicsGuard < epicsMutex > guard ( this->mutex );
+    this->pServiceContext->searchHurryUp ( guard );
+}
+
 void ca_client_context::installCASG (
     epicsGuard < epicsMutex > & guard, CASG & sg )
 {

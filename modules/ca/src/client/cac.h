@@ -112,6 +112,7 @@ public:
         ca_uint32_t beaconNumber, unsigned protocolRevision );
     unsigned beaconAnomaliesSinceProgramStart (
         epicsGuard < epicsMutex > & ) const;
+    void searchHurryUp ( epicsGuard < epicsMutex > & );
 
     // IO management
     void flush ( epicsGuard < epicsMutex > & guard );

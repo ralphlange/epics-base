@@ -522,6 +522,22 @@ int epicsStdCall ca_flush_io ()
 }
 
 /*
+ *  ca_search_hurry_up ()
+ */
+int epicsStdCall ca_search_hurry_up ()
+{
+    ca_client_context * pcac;
+    int caStatus = fetchClientContext ( &pcac );
+    if ( caStatus != ECA_NORMAL ) {
+        return caStatus;
+    }
+
+    pcac->searchHurryUp ();
+
+    return ECA_NORMAL;
+}
+
+/*
  *  CA_TEST_IO ()
  */
 int epicsStdCall ca_test_io ()

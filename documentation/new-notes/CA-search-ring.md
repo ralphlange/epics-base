@@ -17,3 +17,9 @@ When a beacon anomaly shows that a server has (re)started,
 all unresolved channels are searched for once more within about 6 seconds,
 without resetting their backoff.
 `EPICS_CA_MAX_SEARCH_PERIOD` only applies to the `LEGACY` algorithm.
+
+The new API call `ca_search_hurry_up()` lets an application ask for
+an expedited search of all unresolved channels, e.g. after creating
+a large batch of channels.
+It is advisory; with `RING`, calls within 30 seconds of the previous one
+are ignored.

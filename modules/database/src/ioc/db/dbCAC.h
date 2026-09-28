@@ -214,6 +214,8 @@ private:
         epicsGuard < epicsMutex > & ) const;
     unsigned beaconAnomaliesSinceProgramStart (
         epicsGuard < epicsMutex > & ) const;
+    void searchHurryUp (
+        epicsGuard < epicsMutex > & );
     void show (
         epicsGuard < epicsMutex > &, unsigned level ) const;
 

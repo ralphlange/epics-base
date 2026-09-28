@@ -318,6 +318,7 @@ public:
     unsigned sequenceNumberOfOutstandingIO (
         epicsGuard < epicsMutex > & ) const;
     unsigned beaconAnomaliesSinceProgramStart () const;
+    void searchHurryUp ();
     void incrementOutstandingIO (
         epicsGuard < epicsMutex > &, unsigned ioSeqNo );
     void decrementOutstandingIO (

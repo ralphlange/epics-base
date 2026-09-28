@@ -453,6 +453,14 @@ void cac::show (
     }
 }
 
+void cac::searchHurryUp ( epicsGuard < epicsMutex > & guard )
+{
+    guard.assertIdenticalMutex ( this->mutex );
+    if ( this->pudpiiu ) {
+        this->pudpiiu->searchHurryUp ( guard );
+    }
+}
+
 /*
  *  cac::beaconNotify
  */

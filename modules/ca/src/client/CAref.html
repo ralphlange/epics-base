@@ -161,6 +161,8 @@ in the file LICENSE that is included with this distribution.</span></p>
   <li><a href="#ca_pend_event">process CA client library background
     activities</a></li>
   <li><a href="#ca_flush_io">flush outstanding requests to the server</a></li>
+  <li><a href="#ca_search_hurry_up">expedite the search for unresolved
+    channels</a></li>
   <li><a href="#ca_add_exception_event">replace the default exception
     handler</a></li>
   <li><a href="#ca_dump_dbr">dump dbr type to standard out</a></li>
@@ -203,6 +205,7 @@ in the file LICENSE that is included with this distribution.</span></p>
   <li><a href="#ca_puser">ca_puser</a></li>
   <li><a href="#ca_put">ca_put</a></li>
   <li><a href="#ca_put">ca_put_callback</a></li>
+  <li><a href="#ca_search_hurry_up">ca_search_hurry_up</a></li>
   <li><a href="#ca_set_puser">ca_set_puser</a></li>
   <li><a href="#ca_signal">ca_signal</a></li>
   <li><a href="#ca_sg_block">ca_sg_block</a></li>
@@ -679,7 +682,8 @@ EPICS_CA_SEARCH_ALGORITHM environment variable (case insensitive):</p>
     of 30 buckets, one of which is drained every second. Channels created
     within 10 milliseconds are searched for together, then again after 1, 2,
     4, 7, 11, ... seconds (linear backoff), reaching a fixed period of 30
-    seconds after about 7 minutes. When a beacon anomaly is detected,
+    seconds after about 7 minutes. When a beacon anomaly is detected, or the
+    application calls <code><a href="#ca_search_hurry_up">ca_search_hurry_up()</a></code>,
     all unresolved channels are searched for once more within about 6
     seconds without changing their backoff state.</dd>
 </dl>
@@ -3419,6 +3423,27 @@ parallel with labor performed in the server.</p>
 
 <p>Outstanding requests are also sent whenever the buffer which holds them
 becomes full.</p>
+
+<h4>Returns</h4>
+
+<p>ECA_NORMAL - Normal successful completion</p>
+
+<h3><code><a name="ca_search_hurry_up">ca_search_hurry_up()</a></code></h3>
+<pre>#include &lt;cadef.h&gt;
+int ca_search_hurry_up();</pre>
+
+<h4>Description</h4>
+
+<p>Expedite the search for all unresolved channels, e.g. after the application
+has created a large batch of channels or knows that a server has just been
+started.</p>
+
+<p>This call is advisory: it changes only the latency of connecting, never the
+outcome, and applications must not depend on it for correctness. With the RING
+search algorithm (see <a href="#SearchAlgo">Selecting the Search
+Algorithm</a>) all unresolved channels are searched for once more within about
+6 seconds, and calls that follow a previous one within 30 seconds are ignored.
+With the LEGACY algorithm the call has the same effect as a beacon anomaly.</p>
 
 <h4>Returns</h4>
 

@@ -1384,6 +1384,22 @@ LIBCA_API int epicsStdCall ca_test_io (void);
  */
 LIBCA_API int epicsStdCall ca_flush_io (void);
 
+/** \brief Expedite the search for all unresolved channels.
+ *
+ * Asks the client library to send name resolution (search) requests for
+ * all channels that are not yet connected within the next few seconds,
+ * e.g. after an application has created a large batch of channels or
+ * knows that a server has just been started.
+ *
+ * This call is advisory: it changes only the latency of connecting,
+ * never the outcome, and applications must not depend on it for
+ * correctness. With EPICS_CA_SEARCH_ALGORITHM=RING, calls that follow
+ * a previous one within 30 seconds are ignored.
+ *
+ * \returns ::ECA_NORMAL - Normal successful completion
+ */
+LIBCA_API int epicsStdCall ca_search_hurry_up (void);
+
 /** \brief Provide the error message character string associated with the supplied channel access error code
  * and the supplied error context to diagnostics.
  *
