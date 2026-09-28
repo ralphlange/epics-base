@@ -451,4 +451,13 @@ unsigned dbContext::beaconAnomaliesSinceProgramStart (
     }
 }
 
+void dbContext::searchHurryUp (
+    epicsGuard < epicsMutex > & guard )
+{
+    guard.assertIdenticalMutex ( this->mutex );
+    if ( this->pNetContext.get() ) {
+        this->pNetContext->searchHurryUp ( guard );
+    }
+}
+
 

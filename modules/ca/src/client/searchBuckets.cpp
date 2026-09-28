@@ -21,6 +21,7 @@
 const double searchBuckets::tickPeriod = 1.0;
 const double searchBuckets::fastTickPeriod = 0.2;
 const double searchBuckets::initialDelay = 0.01;
+const double searchBuckets::hurryUpHoldoff = 30.0;
 
 searchBuckets::searchBuckets (
     searchStrategyNotify & iiuIn,
@@ -31,7 +32,9 @@ searchBuckets::searchBuckets (
     initialNotify ( *this ),
     ringTimer ( queueIn.createTimer () ),
     initialTimer ( queueIn.createTimer () ),
+    lastHurryUp ( epicsTime::getCurrent () ),
     initialTimerArmed ( false ),
+    hurryUpSeen ( false ),
     stopped ( false )
 {
 }
@@ -125,6 +128,23 @@ void searchBuckets::expedite ( epicsGuard < epicsMutex > & guard )
 
 void searchBuckets::beaconAnomalyNotify ( epicsGuard < epicsMutex > & guard )
 {
+    this->expedite ( guard );
+}
+
+// Application request, ignored within hurryUpHoldoff of the last one
+// and while a fast revolution is in progress
+void searchBuckets::hurryUp ( epicsGuard < epicsMutex > & guard )
+{
+    guard.assertIdenticalMutex ( this->mutex );
+    epicsTime now = epicsTime::getCurrent ();
+    if ( this->hurryUpSeen && now - this->lastHurryUp < hurryUpHoldoff ) {
+        return;
+    }
+    if ( this->stopped || this->ring.expedited () ) {
+        return;
+    }
+    this->hurryUpSeen = true;
+    this->lastHurryUp = now;
     this->expedite ( guard );
 }
 

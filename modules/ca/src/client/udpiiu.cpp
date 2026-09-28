@@ -1137,6 +1137,12 @@ void udpiiu::beaconAnomalyNotify (
     this->pSearch->beaconAnomalyNotify ( cacGuard );
 }
 
+void udpiiu::searchHurryUp (
+    epicsGuard < epicsMutex > & cacGuard )
+{
+    this->pSearch->hurryUp ( cacGuard );
+}
+
 void udpiiu::uninstallChanDueToSuccessfulSearchResponse (
     epicsGuard < epicsMutex > & guard, nciu & chan,
     const epicsTime & currentTime )

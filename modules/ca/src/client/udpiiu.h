@@ -106,6 +106,8 @@ public:
         epicsGuard < epicsMutex > &, nciu & );
     void beaconAnomalyNotify (
         epicsGuard < epicsMutex > & guard );
+    void searchHurryUp (
+        epicsGuard < epicsMutex > & guard );
     void shutdown ( epicsGuard < epicsMutex > & cbGuard,
         epicsGuard < epicsMutex > & guard );
     void show ( unsigned level ) const;

@@ -29,6 +29,7 @@ public:
     static const double tickPeriod;         // 1 s
     static const double fastTickPeriod;     // 200 ms
     static const double initialDelay;       // 10 ms
+    static const double hurryUpHoldoff;     // 30 s
 
     searchBuckets ( searchStrategyNotify &, epicsTimerQueue &, epicsMutex & );
     ~searchBuckets ();
@@ -44,6 +45,7 @@ public:
         ca_uint32_t respDatagramSeqNo, bool seqNumberIsValid,
         const epicsTime & currentTime );
     void beaconAnomalyNotify ( epicsGuard < epicsMutex > & );
+    void hurryUp ( epicsGuard < epicsMutex > & );
     const char * name () const;
     void show ( unsigned level ) const;
 
@@ -76,7 +78,9 @@ private:
     initialTimerNotify initialNotify;
     epicsTimer & ringTimer;
     epicsTimer & initialTimer;
+    epicsTime lastHurryUp;
     bool initialTimerArmed;
+    bool hurryUpSeen;
     bool stopped;
 
     expireStatus expire ( const epicsTime & currentTime );

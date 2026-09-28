@@ -162,6 +162,12 @@ void searchTimerSet::beaconAnomalyNotify (
     }
 }
 
+void searchTimerSet::hurryUp (
+    epicsGuard < epicsMutex > & guard )
+{
+    this->beaconAnomalyNotify ( guard );
+}
+
 const char * searchTimerSet::name () const
 {
     return "LEGACY";

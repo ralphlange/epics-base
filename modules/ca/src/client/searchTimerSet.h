@@ -42,6 +42,7 @@ public:
         ca_uint32_t respDatagramSeqNo, bool seqNumberIsValid,
         const epicsTime & currentTime );
     void beaconAnomalyNotify ( epicsGuard < epicsMutex > & );
+    void hurryUp ( epicsGuard < epicsMutex > & );
     const char * name () const;
     void show ( unsigned level ) const;
 

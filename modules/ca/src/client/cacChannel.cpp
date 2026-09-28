@@ -146,6 +146,8 @@ const char * cacChannel::pHostName (
 
 cacContext::~cacContext () {}
 
+void cacContext::searchHurryUp ( epicsGuard < epicsMutex > & ) {}
+
 cacService::~cacService () {}
 
 

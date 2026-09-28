@@ -68,6 +68,8 @@ public:
         const epicsTime & currentTime ) = 0;
     // a server has (re)started
     virtual void beaconAnomalyNotify ( epicsGuard < epicsMutex > & ) = 0;
+    // the application asks for expedited search
+    virtual void hurryUp ( epicsGuard < epicsMutex > & ) = 0;
     virtual const char * name () const = 0;
     virtual void show ( unsigned level ) const = 0;
 

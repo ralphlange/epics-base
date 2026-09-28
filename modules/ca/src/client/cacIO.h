@@ -288,6 +288,9 @@ public:
         epicsGuard < epicsMutex > & ) const = 0;
     virtual void show (
         epicsGuard < epicsMutex > &, unsigned level ) const = 0;
+    // expedite searching for unresolved channels (advisory)
+    virtual void searchHurryUp (
+        epicsGuard < epicsMutex > & );
 };
 
 class LIBCA_API cacContextNotify {
