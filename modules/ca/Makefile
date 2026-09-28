@@ -15,4 +15,7 @@ DIRS += src
 DIRS += test
 test_DEPEND_DIRS = src
 
+DIRS += test/searchBench
+test/searchBench_DEPEND_DIRS = src
+
 include $(TOP)/configure/RULES_DIRS
