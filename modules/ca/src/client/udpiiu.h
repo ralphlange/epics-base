@@ -35,7 +35,7 @@
 
 #include "libCaAPI.h"
 #include "netiiu.h"
-#include "searchTimer.h"
+#include "searchStrategy.h"
 #include "disconnectGovernorTimer.h"
 #include "repeaterSubscribeTimer.h"
 #include "SearchDest.h"
@@ -84,13 +84,10 @@ private:
 
 static const double minRoundTripEstimate = 32e-3; // seconds
 static const double maxRoundTripEstimate = 30; // seconds
-static const double maxSearchPeriodDefault = 5.0 * 60.0; // seconds
-static const double maxSearchPeriodLowerLimit = 60.0; // seconds
-static const double beaconAnomalySearchPeriod = 5.0; // seconds
 
 class udpiiu :
     private netiiu,
-    private searchTimerNotify,
+    private searchStrategyNotify,
     private disconnectGovernorNotify {
 public:
     udpiiu (
@@ -164,25 +161,13 @@ private:
     repeaterSubscribeTimer repeaterSubscribeTmr;
     disconnectGovernorTimer govTmr;
     tsDLList < SearchDest > _searchDestList;
-    const double maxPeriod;
     double rtteMean;
     double rtteMeanDev;
     cac & cacRef;
     epicsMutex & cbMutex;
     epicsMutex & cacMutex;
-    const unsigned nTimers;
-    struct SearchArray {
-        typedef ca::auto_ptr <searchTimer> value_type;
-        value_type *arr;
-        SearchArray(size_t n) : arr(new value_type[n]) {}
-        ~SearchArray() { delete[] arr; }
-        value_type& operator[](size_t i) const { return arr[i]; }
-    private:
-        SearchArray(const SearchArray&);
-        SearchArray& operator=(const SearchArray&);
-    } ppSearchTmr;
+    ca::auto_ptr < searchStrategy > pSearch;
     unsigned nBytesInXmitBuf;
-    unsigned beaconAnomalyTimerIndex;
     ca_uint32_t sequenceNumber;
     ca_uint32_t lastReceivedSeqNo;
     SOCKET sock;
@@ -291,14 +276,11 @@ private:
         epicsGuard < epicsMutex > &, ca_uint32_t id,
             const char * pName, unsigned nameLength );
 
-    // searchTimerNotify stubs
+    bool pushVersionMsg ();
+
+    // searchStrategyNotify stubs
     double getRTTE ( epicsGuard < epicsMutex > & ) const;
     void updateRTTE ( epicsGuard < epicsMutex > &, double rtte );
-    bool pushVersionMsg ();
-    void boostChannel (
-        epicsGuard < epicsMutex > & guard, nciu & chan );
-    void noSearchRespNotify (
-        epicsGuard < epicsMutex > &, nciu & chan, unsigned index );
     bool datagramFlush (
         epicsGuard < epicsMutex > &, const epicsTime & currentTime );
     ca_uint32_t datagramSeqNumber (

@@ -33,21 +33,15 @@
 #include "libCaAPI.h"
 #include "caProto.h"
 #include "netiiu.h"
+#include "searchStrategy.h"
 
-class searchTimerNotify {
+class searchTimerNotify : public searchStrategyNotify {
 public:
     virtual ~searchTimerNotify () = 0;
     virtual void boostChannel (
         epicsGuard < epicsMutex > &, nciu & ) = 0;
     virtual void noSearchRespNotify (
         epicsGuard < epicsMutex > &, nciu &, unsigned ) = 0;
-    virtual double getRTTE ( epicsGuard < epicsMutex > & ) const = 0;
-    virtual void updateRTTE ( epicsGuard < epicsMutex > &, double rtte ) = 0;
-    virtual bool datagramFlush (
-        epicsGuard < epicsMutex > &,
-        const epicsTime & currentTime ) = 0;
-    virtual ca_uint32_t datagramSeqNumber (
-        epicsGuard < epicsMutex > & ) const = 0;
 };
 
 class searchTimer : private epicsTimerNotify {
