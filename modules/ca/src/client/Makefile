@@ -54,6 +54,7 @@ LIBSRCS += repeater.cpp
 LIBSRCS += searchStrategy.cpp
 LIBSRCS += searchTimer.cpp
 LIBSRCS += searchTimerSet.cpp
+LIBSRCS += searchBuckets.cpp
 LIBSRCS += disconnectGovernorTimer.cpp
 LIBSRCS += repeaterSubscribeTimer.cpp
 LIBSRCS += baseNMIU.cpp
