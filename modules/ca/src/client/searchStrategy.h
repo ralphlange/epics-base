@@ -10,10 +10,13 @@
  * that schedules name resolution (search) requests for unresolved
  * channels.
  *
- * Implementations:
+ * Two implementations exist, selected at run time through the
+ * EPICS_CA_SEARCH_ALGORITHM environment variable:
  *
  *  LEGACY  searchTimerSet  - array of exponential backoff timers
  *                            (the algorithm used up to EPICS 7.0.x)
+ *  RING    searchBuckets   - timer wheel with linear backoff
+ *                            (PV Name Resolution specification)
  *
  * Author: Ralph Lange
  */
@@ -68,7 +71,7 @@ public:
     virtual const char * name () const = 0;
     virtual void show ( unsigned level ) const = 0;
 
-    // create the configured strategy
+    // create the strategy selected by EPICS_CA_SEARCH_ALGORITHM
     static searchStrategy * create (
         searchStrategyNotify &, epicsTimerQueue &, epicsMutex & );
 };

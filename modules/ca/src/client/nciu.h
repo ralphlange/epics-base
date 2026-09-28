@@ -35,6 +35,7 @@
 
 #define CA_MINOR_PROTOCOL_REVISION 13
 #include "caProto.h"
+#include "searchRing.h"
 
 #include "cacIO.h"
 
@@ -44,7 +45,9 @@ class netiiu;
 // The node and the state which tracks the list membership
 // are in the channel, but belong to the circuit.
 // Protected by the callback mutex
-class channelNode : public tsDLNode < class nciu >
+class channelNode :
+    public tsDLNode < class nciu >,
+    public searchRingNode
 {
 protected:
     channelNode ();
@@ -96,6 +99,7 @@ private:
         cs_searchRespPending15,
         cs_searchRespPending16,
         cs_searchRespPending17,
+        cs_searchRing, // searchBuckets
         cs_createReqPend,
         cs_createRespPend,
         cs_v42ConnCallbackPend,
@@ -112,6 +116,7 @@ private:
     friend class tcpSendThread;
     friend class searchTimer;
     friend class searchTimerSet;
+    friend class searchBuckets;
     friend class disconnectGovernorTimer;
 };
 
