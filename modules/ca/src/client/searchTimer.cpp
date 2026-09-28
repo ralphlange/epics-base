@@ -27,7 +27,7 @@
 #include "envDefs.h"
 
 #include "iocinf.h"
-#include "udpiiu.h"
+#include "searchTimer.h"
 #include "nciu.h"
 
 static const unsigned initialTriesPerFrame = 1u; // initial UDP frames per search try

@@ -66,53 +66,6 @@ const udpiiu::pProtoStubUDP udpiiu::udpJumpTableCAC [] =
 };
 
 
-static
-double getMaxPeriod()
-{
-    double maxPeriod = maxSearchPeriodDefault;
-
-    if ( envGetConfigParamPtr ( & EPICS_CA_MAX_SEARCH_PERIOD ) ) {
-        long longStatus = envGetDoubleConfigParam (
-            & EPICS_CA_MAX_SEARCH_PERIOD, & maxPeriod );
-        if ( ! longStatus && finite ( maxPeriod ) && maxPeriod > 0.0 ) {
-            if ( maxPeriod < maxSearchPeriodLowerLimit ) {
-                epicsPrintf ( "\"%s\" out of range (low)\n",
-                                EPICS_CA_MAX_SEARCH_PERIOD.name );
-                maxPeriod = maxSearchPeriodLowerLimit;
-                epicsPrintf ( "Setting \"%s\" = %f seconds\n",
-                    EPICS_CA_MAX_SEARCH_PERIOD.name, maxPeriod );
-            }
-        }
-        else {
-            /* Reset to default on parse error or out of range value */
-            maxPeriod = maxSearchPeriodDefault;
-            epicsPrintf ( "EPICS \"%s\" was not a positive real number\n",
-                            EPICS_CA_MAX_SEARCH_PERIOD.name );
-            epicsPrintf ( "Setting \"%s\" = %f seconds\n",
-                EPICS_CA_MAX_SEARCH_PERIOD.name, maxPeriod );
-        }
-    }
-
-    return maxPeriod;
-}
-
-static
-unsigned getNTimers(double maxPeriod)
-{
-    unsigned nTimers = static_cast < unsigned > ( 1.0 + log ( maxPeriod / minRoundTripEstimate ) / log ( 2.0 ) );
-
-    if ( nTimers > channelNode::getMaxSearchTimerCount () ) {
-        nTimers = channelNode::getMaxSearchTimerCount ();
-        epicsPrintf ( "\"%s\" out of range (high)\n",
-                        EPICS_CA_MAX_SEARCH_PERIOD.name );
-        epicsPrintf ( "Setting \"%s\" = %f seconds\n",
-            EPICS_CA_MAX_SEARCH_PERIOD.name,
-            (1<<(nTimers-1)) * minRoundTripEstimate );
-    }
-
-    return nTimers;
-}
-
 //
 // udpiiu::udpiiu ()
 //
@@ -134,16 +87,13 @@ udpiiu::udpiiu (
     repeaterSubscribeTmr (
         m_repeaterTimerNotify, timerQueue, cbMutexIn, ctxNotifyIn ),
     govTmr ( *this, timerQueue, cacMutexIn ),
-    maxPeriod ( getMaxPeriod() ),
     rtteMean ( minRoundTripEstimate ),
     rtteMeanDev ( 0 ),
     cacRef ( cac ),
     cbMutex ( cbMutexIn ),
     cacMutex ( cacMutexIn ),
-    nTimers ( getNTimers(maxPeriod) ),
-    ppSearchTmr ( nTimers ),
+    pSearch ( searchStrategy::create ( *this, timerQueue, cacMutexIn ) ),
     nBytesInXmitBuf ( 0 ),
-    beaconAnomalyTimerIndex ( 0 ),
     sequenceNumber ( 0 ),
     lastReceivedSeqNo ( 0 ),
     sock ( 0 ),
@@ -154,18 +104,6 @@ udpiiu::udpiiu (
     lastReceivedSeqNoIsValid ( false )
 {
     cacGuard.assertIdenticalMutex ( cacMutex );
-
-    double powerOfTwo = log ( beaconAnomalySearchPeriod / minRoundTripEstimate ) / log ( 2.0 );
-    this->beaconAnomalyTimerIndex = static_cast < unsigned > ( powerOfTwo + 1.0 );
-    if ( this->beaconAnomalyTimerIndex >= this->nTimers ) {
-        this->beaconAnomalyTimerIndex = this->nTimers - 1;
-    }
-
-    for ( unsigned i = 0; i < this->nTimers; i++ ) {
-        this->ppSearchTmr[i].reset (
-            new searchTimer ( *this, timerQueue, i, cacMutexIn,
-                i > this->beaconAnomalyTimerIndex ) );
-    }
 
     this->repeaterPort =
         envGetInetPortConfigParam ( &EPICS_CA_REPEATER_PORT,
@@ -303,9 +241,7 @@ udpiiu::udpiiu (
     this->pushVersionMsg ();
 
     // start timers and receive thread
-    for ( unsigned j =0; j < this->nTimers; j++ ) {
-        this->ppSearchTmr[j]->start ( cacGuard );
-    }
+    this->pSearch->start ( cacGuard );
     this->govTmr.start ();
     this->repeaterSubscribeTmr.start ();
     this->recvThread.start ();
@@ -340,9 +276,7 @@ void udpiiu::shutdown (
     // stop all of the timers
     this->repeaterSubscribeTmr.shutdown ( cbGuard, guard );
     this->govTmr.shutdown ( cbGuard, guard );
-    for ( unsigned i =0; i < this->nTimers; i++ ) {
-        this->ppSearchTmr[i]->shutdown ( cbGuard, guard );
-    }
+    this->pSearch->shutdown ( cbGuard, guard );
 
     {
         this->shutdownCmd = true;
@@ -1170,10 +1104,9 @@ void udpiiu :: show ( unsigned level ) const
         this->repeaterSubscribeTmr.show ( level - 2u );
         this->govTmr.show ( level - 2u );
     }
+    ::printf ( "\tsearch algorithm %s\n", this->pSearch->name () );
     if ( level > 3u ) {
-        for ( unsigned i =0; i < this->nTimers; i++ ) {
-            this->ppSearchTmr[i]->show ( level - 3u );
-        }
+        this->pSearch->show ( level - 3u );
     }
 }
 
@@ -1201,11 +1134,7 @@ bool udpiiu::wakeupMsg ()
 void udpiiu::beaconAnomalyNotify (
     epicsGuard < epicsMutex > & cacGuard )
 {
-    for ( unsigned i = this->beaconAnomalyTimerIndex+1u;
-            i < this->nTimers; i++ ) {
-        this->ppSearchTmr[i]->moveChannels ( cacGuard,
-            *this->ppSearchTmr[this->beaconAnomalyTimerIndex] );
-    }
+    this->pSearch->beaconAnomalyNotify ( cacGuard );
 }
 
 void udpiiu::uninstallChanDueToSuccessfulSearchResponse (
@@ -1218,8 +1147,7 @@ void udpiiu::uninstallChanDueToSuccessfulSearchResponse (
         this->govTmr.uninstallChan ( guard, chan );
     }
     else {
-        this->ppSearchTmr[ chan.getSearchTimerIndex ( guard ) ]->
-            uninstallChanDueToSuccessfulSearchResponse (
+        this->pSearch->uninstallChanDueToSuccessfulSearchResponse (
             guard, chan, this->lastReceivedSeqNo,
             this->lastReceivedSeqNoIsValid, currentTime );
     }
@@ -1234,8 +1162,7 @@ void udpiiu::uninstallChan (
         this->govTmr.uninstallChan ( guard, chan );
     }
     else {
-        this->ppSearchTmr[ chan.getSearchTimerIndex ( guard ) ]->
-            uninstallChan ( guard, chan );
+        this->pSearch->uninstallChan ( guard, chan );
     }
 }
 
@@ -1257,7 +1184,7 @@ void udpiiu::installNewChannel (
     epicsGuard < epicsMutex > & guard, nciu & chan, netiiu * & piiu )
 {
     piiu = this;
-    this->ppSearchTmr[0]->installChannel ( guard, chan );
+    this->pSearch->installNewChannel ( guard, chan );
 }
 
 void udpiiu::installDisconnectedChannel (
@@ -1267,30 +1194,10 @@ void udpiiu::installDisconnectedChannel (
     this->govTmr.installChan ( guard, chan );
 }
 
-void udpiiu::noSearchRespNotify (
-    epicsGuard < epicsMutex > & guard, nciu & chan, unsigned index )
-{
-    const unsigned nTimersMinusOne = this->nTimers - 1;
-    if ( index < nTimersMinusOne ) {
-        index++;
-    }
-    else {
-        index = nTimersMinusOne;
-    }
-    this->ppSearchTmr[index]->installChannel ( guard, chan );
-}
-
-void udpiiu::boostChannel (
-    epicsGuard < epicsMutex > & guard, nciu & chan )
-{
-    this->ppSearchTmr[this->beaconAnomalyTimerIndex]->
-            installChannel ( guard, chan );
-}
-
 void udpiiu::govExpireNotify (
     epicsGuard < epicsMutex > & guard, nciu & chan )
 {
-    this->ppSearchTmr[0]->installChannel ( guard, chan );
+    this->pSearch->installDisconnectedChannel ( guard, chan );
 }
 
 int udpiiu :: M_repeaterTimerNotify :: printFormated (
