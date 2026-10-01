@@ -232,8 +232,11 @@ epicsTimerNotify::expireStatus searchBuckets::paceExpire (
     else if ( slotPeriod > maxSlotPeriod ) {
         slotPeriod = maxSlotPeriod;
     }
+    // until a round trip was measured, the estimate is just its
+    // lower limit, so judge slots conservatively (as TCP's initial RTO)
     const double now = currentTime - this->timeBase;
-    this->pacer.evaluate ( now, slotPeriod );
+    this->pacer.evaluate ( now,
+        this->pacer.haveRoundTripSample () ? slotPeriod : maxSlotPeriod );
 
     ca_uint32_t seqBegin = this->iiu.datagramSeqNumber ( guard );
     searcher search ( this->iiu, guard, currentTime, this->pacer.window () );
