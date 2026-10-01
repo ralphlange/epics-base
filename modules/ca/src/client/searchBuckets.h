@@ -11,7 +11,9 @@
  *
  * Drives a searchRing (the timer wheel bookkeeping) with a periodic
  * tick timer and a one-shot timer that coalesces newly created
- * channels, and puts the search requests into datagrams.
+ * channels. Both make channels due; a pacing timer then sends the
+ * due channels' search requests in slots of one round trip time,
+ * with the number of datagrams per slot controlled by a searchPacer.
  *
  * Author: Ralph Lange
  */
@@ -21,6 +23,7 @@
 
 #include "searchStrategy.h"
 #include "searchRing.h"
+#include "searchPacer.h"
 
 class searchBuckets :
     public searchStrategy,
@@ -30,6 +33,8 @@ public:
     static const double fastTickPeriod;     // 200 ms
     static const double initialDelay;       // 10 ms
     static const double hurryUpHoldoff;     // 30 s
+    static const double minSlotPeriod;      // 32 ms
+    static const double maxSlotPeriod;      // 1 s
 
     searchBuckets ( searchStrategyNotify &, epicsTimerQueue &, epicsMutex & );
     ~searchBuckets ();
@@ -59,32 +64,51 @@ private:
         searchBuckets & buckets;
         initialTimerNotify & operator = ( const initialTimerNotify & );
     };
-    // puts a channel's search request into the datagram
+    // pacing timer, runs while channels are due
+    class paceTimerNotify : public epicsTimerNotify {
+    public:
+        paceTimerNotify ( searchBuckets & sb ) : buckets ( sb ) {}
+        expireStatus expire ( const epicsTime & currentTime );
+    private:
+        searchBuckets & buckets;
+        paceTimerNotify & operator = ( const paceTimerNotify & );
+    };
+    // puts search requests into datagrams, up to a number of datagrams
     class searcher {
     public:
         searcher ( searchStrategyNotify &, epicsGuard < epicsMutex > &,
-            const epicsTime & currentTime );
-        void operator () ( nciu & );
+            const epicsTime & currentTime, unsigned maxDatagrams );
+        bool operator () ( nciu & );
+        unsigned nDatagrams;    // sent
+        unsigned nNames;
     private:
         searchStrategyNotify & iiu;
         epicsGuard < epicsMutex > & guard;
         const epicsTime & currentTime;
+        const unsigned maxDatagrams;
         searcher & operator = ( const searcher & );
     };
 
     searchRing < nciu > ring;
+    searchPacer pacer;
     searchStrategyNotify & iiu;
     epicsMutex & mutex;
     initialTimerNotify initialNotify;
+    paceTimerNotify paceNotify;
     epicsTimer & ringTimer;
     epicsTimer & initialTimer;
+    epicsTimer & paceTimer;
+    const epicsTime timeBase;   // for the pacer's times
     epicsTime lastHurryUp;
     bool initialTimerArmed;
+    bool paceTimerArmed;
     bool hurryUpSeen;
     bool stopped;
 
     expireStatus expire ( const epicsTime & currentTime );
     expireStatus initialExpire ( const epicsTime & currentTime );
+    expireStatus paceExpire ( const epicsTime & currentTime );
+    void startPacing ( epicsGuard < epicsMutex > & );
     void expedite ( epicsGuard < epicsMutex > & );
 
     searchBuckets ( const searchBuckets & ); // not implemented

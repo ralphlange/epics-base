@@ -16,6 +16,10 @@ together in shared datagrams, then again after 1, 2, 4, 7, 11, ... seconds
 When a beacon anomaly shows that a server has (re)started,
 all unresolved channels are searched for once more within about 6 seconds,
 without resetting their backoff.
+Going beyond the specification, the search requests are paced,
+adapting the number of datagrams per round trip to the replies received,
+so that small IOCs and the client's own receive buffer
+are not overwhelmed by bursts.
 `EPICS_CA_MAX_SEARCH_PERIOD` only applies to the `LEGACY` algorithm.
 
 The new API call `ca_search_hurry_up()` lets an application ask for

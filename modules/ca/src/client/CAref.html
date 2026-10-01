@@ -685,7 +685,13 @@ EPICS_CA_SEARCH_ALGORITHM environment variable (case insensitive):</p>
     seconds after about 7 minutes. When a beacon anomaly is detected, or the
     application calls <code><a href="#ca_search_hurry_up">ca_search_hurry_up()</a></code>,
     all unresolved channels are searched for once more within about 6
-    seconds without changing their backoff state.</dd>
+    seconds without changing their backoff state.
+    Going beyond the specification, the search requests that are due
+    are paced: they are sent in slots of one estimated round trip time,
+    with the number of datagrams per slot adapted to the fraction of
+    requests that get replies (similar to the congestion control of the
+    LEGACY algorithm), so that small servers and the client's own
+    receive buffer are not overwhelmed by bursts.</dd>
 </dl>
 
 <p>Any other value prints a warning and selects LEGACY.</p>

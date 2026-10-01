@@ -11,9 +11,12 @@
  * https://docs.epics-controls.org/en/latest/pv-access/PV-Name-Resolution.html
  *
  * The ring holds unresolved channels in ringSize buckets plus a cursor.
- * Each tick drains the bucket under the cursor: every channel in it is
- * searched for and reinserted n buckets ahead, n being its attempt count
- * (clamped to ringSize), then the cursor advances by one.
+ * Each tick moves the channels of the bucket under the cursor to the
+ * due list and advances the cursor. Channels leave the due list when
+ * they are searched for (sendDue), at the pace the searcher allows,
+ * and are reinserted n buckets after the bucket drained last, n being
+ * their attempt count (clamped to ringSize). A backlog thus delays the
+ * schedule of the channels concerned instead of dropping searches.
  * During an expedited (fast) revolution channels are reinserted into
  * the bucket they were drained from, keeping their backoff state.
  *
@@ -37,14 +40,21 @@ template < class T > class searchRing;
 class searchRingNode {
 public:
     searchRingNode () :
-        ringBucket ( notInRing ), ringBackoff ( 0u ) {}
+        ringBucket ( notInRing ), ringOrigin ( notInRing ), ringBackoff ( 0u ) {}
     bool inSearchRing () const { return ringBucket != notInRing; }
-    bool awaitingInitialSearch () const { return ringBucket == inInitialList; }
+    bool awaitingInitialSearch () const
+    {
+        return ringBucket == inInitialList ||
+            ( ringBucket == inDueList && ringOrigin == inInitialList );
+    }
+    bool searchDue () const { return ringBucket == inDueList; }
     unsigned searchRingBucket () const { return ringBucket; }
     unsigned searchRingBackoff () const { return ringBackoff; }
 private:
-    enum { notInRing = 0xffff, inInitialList = 0xfffe };
+    enum { notInRing = 0xffff, inInitialList = 0xfffe, inDueList = 0xfffd,
+        drainedFast = 0x4000 }; // ringOrigin flag
     unsigned short ringBucket;  // bucket index, or one of the above
+    unsigned short ringOrigin;  // while due: bucket (or list) it came from
     unsigned short ringBackoff; // attempt count = bucket distance
     template < class T > friend class searchRing;
 };
@@ -83,6 +93,9 @@ public:
         if ( node.ringBucket == searchRingNode::inInitialList ) {
             this->initialList.remove ( chan );
         }
+        else if ( node.ringBucket == searchRingNode::inDueList ) {
+            this->dueList.remove ( chan );
+        }
         else if ( node.ringBucket < ringSize ) {
             this->bucket[node.ringBucket].remove ( chan );
         }
@@ -97,6 +110,9 @@ public:
     T * get ()
     {
         T * pChan = this->initialList.get ();
+        if ( ! pChan ) {
+            pChan = this->dueList.get ();
+        }
         for ( unsigned i = 0u; ! pChan && i < ringSize; i++ ) {
             pChan = this->bucket[i].get ();
         }
@@ -107,39 +123,60 @@ public:
         return pChan;
     }
 
-    // Search for all new channels, then put them into the bucket
-    // drained next. searcher(T&) is called for each channel.
-    template < class S >
-    void drainInitial ( S & searcher )
+    // New channels become due, to be searched for together
+    void makeInitialDue ()
     {
         while ( T * pChan = this->initialList.get () ) {
-            searcher ( *pChan );
-            this->insert ( *pChan, this->cursorIndex );
+            this->makeDue ( *pChan, searchRingNode::inInitialList );
         }
     }
 
-    // Drain the bucket under the cursor and advance the cursor.
-    // searcher(T&) is called for each channel.
-    template < class S >
-    void tick ( S & searcher )
+    // Tick: the channels of the bucket under the cursor become due,
+    // and the cursor advances
+    void makeBucketDue ()
     {
-        const bool fast = this->fastLeft > 0u;
-        tsDLList < T > & due = this->bucket[this->cursorIndex];
+        tsDLList < T > & drained = this->bucket[this->cursorIndex];
+        const unsigned origin = this->cursorIndex |
+            ( this->fastLeft ? unsigned ( searchRingNode::drainedFast ) : 0u );
+        while ( T * pChan = drained.get () ) {
+            this->makeDue ( *pChan, origin );
+        }
+        this->cursorIndex = ( this->cursorIndex + 1u ) % ringSize;
+        if ( this->fastLeft ) {
+            this->fastLeft--;
+        }
+    }
 
-        // Channels may be reinserted into the bucket being drained
-        // (added to its tail), so only process the ones present now.
-        unsigned nDue = due.count ();
-        while ( nDue-- ) {
-            T * pChan = due.get ();
+    // Search for due channels in order, calling searcher(T&) for each
+    // and reinserting it into the ring. searcher returns false if it
+    // can't search for the channel now (budget exhausted), which stops
+    // the loop, leaving that channel first in the due list.
+    // Returns true if the due list was emptied.
+    template < class S >
+    bool sendDue ( S & searcher )
+    {
+        while ( T * pChan = this->dueList.get () ) {
+            if ( ! searcher ( *pChan ) ) {
+                this->dueList.push ( *pChan );
+                return false;
+            }
             searchRingNode & node = *pChan;
-            searcher ( *pChan );
-
-            unsigned target = this->cursorIndex;
-            if ( ! fast ) {
+            // the bucket drained last
+            const unsigned last = ( this->cursorIndex + ringSize - 1u ) % ringSize;
+            unsigned target;
+            if ( node.ringOrigin == searchRingNode::inInitialList ) {
+                // new channel: again on the next tick
+                target = this->cursorIndex;
+            }
+            else if ( node.ringOrigin & searchRingNode::drainedFast ) {
+                // fast revolution: same bucket, backoff kept
+                target = node.ringOrigin & ~searchRingNode::drainedFast;
+            }
+            else {
                 if ( node.ringBackoff < ringSize ) {
                     node.ringBackoff++;
                 }
-                target = ( this->cursorIndex + node.ringBackoff ) % ringSize;
+                target = ( last + node.ringBackoff ) % ringSize;
                 // cohort splitting
                 unsigned next = ( target + 1u ) % ringSize;
                 if ( this->bucket[target].count () >
@@ -149,11 +186,22 @@ public:
             }
             this->insert ( *pChan, target );
         }
+        return true;
+    }
 
-        this->cursorIndex = ( this->cursorIndex + 1u ) % ringSize;
-        if ( fast ) {
-            this->fastLeft--;
-        }
+    // Unpaced use (and unit tests): make due and search for all
+    template < class S >
+    void drainInitial ( S & searcher )
+    {
+        this->makeInitialDue ();
+        this->sendDue ( searcher );
+    }
+
+    template < class S >
+    void tick ( S & searcher )
+    {
+        this->makeBucketDue ();
+        this->sendDue ( searcher );
     }
 
     // Start a fast revolution, false if one is already in progress
@@ -170,6 +218,7 @@ public:
     unsigned fastTicksLeft () const { return this->fastLeft; }
     unsigned cursor () const { return this->cursorIndex; }
     unsigned initialCount () const { return this->initialList.count (); }
+    unsigned dueCount () const { return this->dueList.count (); }
     unsigned bucketCount ( unsigned i ) const { return this->bucket[i].count (); }
     tsDLIterConst < T > bucketIter ( unsigned i ) const
     {
@@ -177,7 +226,7 @@ public:
     }
     unsigned count () const
     {
-        unsigned total = this->initialList.count ();
+        unsigned total = this->initialList.count () + this->dueList.count ();
         for ( unsigned i = 0u; i < ringSize; i++ ) {
             total += this->bucket[i].count ();
         }
@@ -186,9 +235,18 @@ public:
 
 private:
     tsDLList < T > initialList;
+    tsDLList < T > dueList;
     tsDLList < T > bucket [ringSize];
     unsigned cursorIndex;   // next bucket to be drained
     unsigned fastLeft;      // ticks left in fast revolution
+
+    void makeDue ( T & chan, unsigned origin )
+    {
+        searchRingNode & node = chan;
+        this->dueList.add ( chan );
+        node.ringBucket = searchRingNode::inDueList;
+        node.ringOrigin = static_cast < unsigned short > ( origin );
+    }
 
     void insert ( T & chan, unsigned index )
     {

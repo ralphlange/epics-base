@@ -21,6 +21,7 @@
 #include "testMain.h"
 
 #include "searchRing.h"
+#include "searchPacer.h"
 
 namespace {
 
@@ -38,7 +39,7 @@ const unsigned ringSize = ring_t::ringSize;
 // records the search requests of one tick
 struct recorder {
     recorder () : tick ( 0u ), nCalls ( 0u ), nDuplicates ( 0u ) {}
-    void operator () ( testChan & chan )
+    bool operator () ( testChan & chan )
     {
         if ( chan.nSearched && chan.lastTick == this->tick ) {
             this->nDuplicates++;
@@ -46,6 +47,7 @@ struct recorder {
         chan.nSearched++;
         chan.lastTick = this->tick;
         this->nCalls++;
+        return true;
     }
     unsigned tick;
     unsigned nCalls;
@@ -315,15 +317,168 @@ void testUninstall ()
     testOk ( ring.get () == 0 && ring.count () == 0u, "ring empty" );
 }
 
+// searches for a limited number of channels per call (pacing)
+struct budgetRecorder : public recorder {
+    budgetRecorder () : budget ( 0u ) {}
+    bool operator () ( testChan & chan )
+    {
+        if ( ! this->budget ) {
+            return false;
+        }
+        this->budget--;
+        return recorder::operator () ( chan );
+    }
+    unsigned budget;
+};
+
+// Due channels not sent in a slot stay due, in order
+void testBacklog ()
+{
+    testDiag ( "Backlog of due channels" );
+    const unsigned n = 100u;
+    std::vector < testChan > chans ( n );
+    ring_t ring;
+    budgetRecorder rec;
+
+    for ( unsigned i = 0u; i < n; i++ ) {
+        ring.installInitial ( chans[i] );
+    }
+    ring.makeInitialDue ();
+    testOk ( ring.dueCount () == n && ring.initialCount () == 0u,
+        "new channels due" );
+    testOk ( chans[0].awaitingInitialSearch () && chans[0].searchDue (),
+        "due new channel still awaits initial search" );
+
+    rec.budget = 30u;
+    testOk ( ! ring.sendDue ( rec ), "budget exhausted" );
+    testOk ( rec.nCalls == 30u && ring.dueCount () == n - 30u,
+        "30 sent, %u still due", ring.dueCount () );
+    testOk ( chans[29].nSearched == 1u && chans[30].nSearched == 0u,
+        "sent in order" );
+    testOk ( chans[0].searchRingBucket () == ring.cursor (),
+        "sent new channel in bucket drained next" );
+
+    // a channel can be uninstalled while due
+    ring.uninstall ( chans[50] );
+    testOk ( ! chans[50].inSearchRing () && ring.dueCount () == n - 31u,
+        "uninstalled from due list" );
+
+    // the backlog is sent before the next bucket becomes due
+    rec.tick = 1u;
+    ring.makeBucketDue ();
+    testOk ( ring.dueCount () == n - 31u + 30u,
+        "next bucket appended to the backlog (%u due)", ring.dueCount () );
+    rec.budget = 1000u;
+    testOk ( ring.sendDue ( rec ), "backlog sent" );
+    bool firstOk = true;
+    for ( unsigned i = 30u; i < n; i++ ) {
+        if ( i != 50u ) {
+            firstOk = firstOk && chans[i].nSearched == 1u &&
+                chans[i].searchRingBucket () == ring.cursor ();
+        }
+    }
+    testOk ( firstOk, "late new channels searched once, again on next tick" );
+    bool secondOk = true;
+    for ( unsigned i = 0u; i < 30u; i++ ) {
+        secondOk = secondOk && chans[i].nSearched == 2u &&
+            chans[i].searchRingBackoff () == 1u;
+    }
+    testOk ( secondOk, "early channels searched again, backoff 1" );
+    testOk ( ring.count () == n - 1u, "no channel lost" );
+
+    emptyRing ( ring );
+}
+
+// Congestion control
+void testPacer ()
+{
+    testDiag ( "Pacer" );
+    searchPacer pacer;
+    const double rtt = 0.05;
+    double t = 0.0;
+    epicsUInt32 seq = 0xfffffff0u; // wraps around below
+
+    testOk ( pacer.window () == 1u, "window starts at 1" );
+
+    // all requests answered: slow start up to the maximum
+    std::vector < unsigned > windows;
+    for ( unsigned i = 0u; i < 12u; i++ ) {
+        unsigned w = pacer.window ();
+        pacer.slotSent ( t, seq, seq + w - 1u, 20u * w );
+        for ( unsigned r = 0u; r < 20u * w; r++ ) {
+            pacer.reply ( seq + r % w, true );
+        }
+        seq += w;
+        t += rtt;
+        pacer.evaluate ( t, rtt );
+        windows.push_back ( pacer.window () );
+    }
+    testOk ( windows[0] == 2u && windows[1] == 4u && windows[2] == 8u &&
+        windows[4] == 32u, "window doubles (%u %u %u ... %u)",
+        windows[0], windows[1], windows[2], windows[4] );
+    testOk ( windows[11] == searchPacer::maxWindow,
+        "capped at %u", unsigned ( searchPacer::maxWindow ) );
+
+    // replies are only judged after the round trip time
+    unsigned w = pacer.window ();
+    pacer.slotSent ( t, seq, seq + w - 1u, 100u );
+    seq += w;
+    pacer.evaluate ( t + rtt / 2.0, rtt );
+    testOk ( pacer.window () == w, "slot not judged before the round trip" );
+
+    // lost replies: window halves, then grows linearly
+    for ( unsigned r = 0u; r < 30u; r++ ) {
+        pacer.reply ( seq - 1u, true );
+    }
+    t += rtt;
+    pacer.evaluate ( t, rtt );
+    testOk ( pacer.window () == w / 2u && pacer.congestedSlots () == 1u,
+        "30%% replies: window halved to %u", pacer.window () );
+    w = pacer.window ();
+    pacer.slotSent ( t, seq, seq + w - 1u, 10u );
+    for ( unsigned r = 0u; r < 10u; r++ ) {
+        pacer.reply ( seq, true );
+    }
+    seq += w;
+    t += rtt;
+    pacer.evaluate ( t, rtt );
+    testOk ( pacer.window () == w + 1u, "then grows by one (%u)", pacer.window () );
+
+    // a late reply is attributed to its slot, unknown ones are ignored
+    double sent = pacer.reply ( seq - 1u, true );
+    testOk ( sent == t - rtt, "late reply: send time of its slot" );
+    testOk ( pacer.reply ( seq + 1000u, true ) < 0.0, "unknown sequence number ignored" );
+
+    // only nonexistent names: the average adapts, window recovers
+    searchPacer missing;
+    unsigned minWin = 99u;
+    for ( unsigned i = 0u; i < 60u; i++ ) {
+        unsigned win = missing.window ();
+        missing.slotSent ( t, seq, seq + win - 1u, 20u * win );
+        seq += win;
+        t += rtt;
+        missing.evaluate ( t, rtt );
+        if ( missing.window () < minWin ) {
+            minWin = missing.window ();
+        }
+    }
+    testOk ( missing.replyRatioAverage () < 0.02,
+        "reply ratio average adapted (%.3f)", missing.replyRatioAverage () );
+    testOk ( missing.window () > 1u,
+        "window recovers when no names are found (%u)", missing.window () );
+}
+
 } // namespace
 
 MAIN ( searchRingTest )
 {
-    testPlan ( 36 );
+    testPlan ( 58 );
     testBackoffSchedule ();
     testInstallAtCursor ();
     testCohortSplitting ();
     testExpedite ();
     testUninstall ();
+    testBacklog ();
+    testPacer ();
     return testDone ();
 }
