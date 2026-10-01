@@ -22,6 +22,8 @@ const double searchBuckets::tickPeriod = 1.0;
 const double searchBuckets::fastTickPeriod = 0.2;
 const double searchBuckets::initialDelay = 0.01;
 const double searchBuckets::hurryUpHoldoff = 30.0;
+const double searchBuckets::minSlotPeriod = 0.032;
+const double searchBuckets::maxSlotPeriod = 1.0;
 
 searchBuckets::searchBuckets (
     searchStrategyNotify & iiuIn,
@@ -30,10 +32,14 @@ searchBuckets::searchBuckets (
     iiu ( iiuIn ),
     mutex ( mutexIn ),
     initialNotify ( *this ),
+    paceNotify ( *this ),
     ringTimer ( queueIn.createTimer () ),
     initialTimer ( queueIn.createTimer () ),
+    paceTimer ( queueIn.createTimer () ),
+    timeBase ( epicsTime::getCurrent () ),
     lastHurryUp ( epicsTime::getCurrent () ),
     initialTimerArmed ( false ),
+    paceTimerArmed ( false ),
     hurryUpSeen ( false ),
     stopped ( false )
 {
@@ -44,6 +50,7 @@ searchBuckets::~searchBuckets ()
     assert ( this->ring.count () == 0 );
     this->ringTimer.destroy ();
     this->initialTimer.destroy ();
+    this->paceTimer.destroy ();
 }
 
 void searchBuckets::start ( epicsGuard < epicsMutex > & guard )
@@ -63,6 +70,7 @@ void searchBuckets::shutdown (
             epicsGuardRelease < epicsMutex > cbUnguard ( cbGuard );
             this->ringTimer.cancel ();
             this->initialTimer.cancel ();
+            this->paceTimer.cancel ();
         }
     }
 
@@ -108,11 +116,16 @@ void searchBuckets::uninstallChan (
 
 void searchBuckets::uninstallChanDueToSuccessfulSearchResponse (
     epicsGuard < epicsMutex > & guard, nciu & chan,
-    ca_uint32_t /* respDatagramSeqNo */, bool /* seqNumberIsValid */,
-    const epicsTime & /* currentTime */ )
+    ca_uint32_t respDatagramSeqNo, bool seqNumberIsValid,
+    const epicsTime & currentTime )
 {
-    // replies are correlated by CID only, no round trip estimation
     this->uninstallChan ( guard, chan );
+
+    // feedback for congestion control and the round trip estimate
+    double sent = this->pacer.reply ( respDatagramSeqNo, seqNumberIsValid );
+    if ( sent >= 0.0 ) {
+        this->iiu.updateRTTE ( guard, ( currentTime - this->timeBase ) - sent );
+    }
 }
 
 // Search once more for all channels within one fast revolution
@@ -150,27 +163,92 @@ void searchBuckets::hurryUp ( epicsGuard < epicsMutex > & guard )
 
 searchBuckets::searcher::searcher (
     searchStrategyNotify & iiuIn, epicsGuard < epicsMutex > & guardIn,
-    const epicsTime & currentTimeIn ) :
-    iiu ( iiuIn ), guard ( guardIn ), currentTime ( currentTimeIn )
+    const epicsTime & currentTimeIn, unsigned maxDatagramsIn ) :
+    nDatagrams ( 0u ), nNames ( 0u ),
+    iiu ( iiuIn ), guard ( guardIn ), currentTime ( currentTimeIn ),
+    maxDatagrams ( maxDatagramsIn )
 {
 }
 
 //
 // Put a search request for the channel into the datagram,
 // sending the datagram and starting a new one if it is full.
+// Returns false if that would exceed the datagram budget
+// (the datagram being filled is sent by the caller).
 //
-void searchBuckets::searcher::operator () ( nciu & chan )
+bool searchBuckets::searcher::operator () ( nciu & chan )
 {
     if ( chan.searchMsg ( this->guard ) ) {
-        return;
+        this->nNames++;
+        return true;
+    }
+    if ( this->nDatagrams + 1u >= this->maxDatagrams ) {
+        return false;
     }
     if ( this->iiu.datagramFlush ( this->guard, this->currentTime ) ) {
+        this->nDatagrams++;
         if ( chan.searchMsg ( this->guard ) ) {
-            return;
+            this->nNames++;
+            return true;
         }
     }
     // name too long to fit into an empty datagram
     debugPrintf ( ( "searchBuckets: unable to send search request\n" ) );
+    return true;
+}
+
+epicsTimerNotify::expireStatus searchBuckets::paceTimerNotify::expire (
+    const epicsTime & currentTime )
+{
+    return this->buckets.paceExpire ( currentTime );
+}
+
+void searchBuckets::startPacing ( epicsGuard < epicsMutex > & guard )
+{
+    guard.assertIdenticalMutex ( this->mutex );
+    if ( ! this->paceTimerArmed && ! this->stopped && this->ring.dueCount () ) {
+        this->paceTimerArmed = true;
+        this->paceTimer.start ( this->paceNotify, 0.0 );
+    }
+}
+
+//
+// Send one slot of search requests for due channels
+//
+epicsTimerNotify::expireStatus searchBuckets::paceExpire (
+    const epicsTime & currentTime )
+{
+    epicsGuard < epicsMutex > guard ( this->mutex );
+
+    if ( this->stopped ) {
+        this->paceTimerArmed = false;
+        return noRestart;
+    }
+
+    double slotPeriod = this->iiu.getRTTE ( guard );
+    if ( slotPeriod < minSlotPeriod ) {
+        slotPeriod = minSlotPeriod;
+    }
+    else if ( slotPeriod > maxSlotPeriod ) {
+        slotPeriod = maxSlotPeriod;
+    }
+    const double now = currentTime - this->timeBase;
+    this->pacer.evaluate ( now, slotPeriod );
+
+    ca_uint32_t seqBegin = this->iiu.datagramSeqNumber ( guard );
+    searcher search ( this->iiu, guard, currentTime, this->pacer.window () );
+    bool allSent = this->ring.sendDue ( search );
+    if ( this->iiu.datagramFlush ( guard, currentTime ) ) {
+        search.nDatagrams++;
+    }
+    ca_uint32_t seqEnd = this->iiu.datagramSeqNumber ( guard ) - 1u;
+    this->pacer.slotSent ( now, seqBegin, seqEnd, search.nNames );
+
+    if ( allSent ) {
+        this->paceTimerArmed = false;
+        return noRestart;
+    }
+    return expireStatus ( restart, slotPeriod );
 }
 
 epicsTimerNotify::expireStatus searchBuckets::initialTimerNotify::expire (
@@ -192,9 +270,8 @@ epicsTimerNotify::expireStatus searchBuckets::initialExpire (
         return noRestart;
     }
 
-    searcher search ( this->iiu, guard, currentTime );
-    this->ring.drainInitial ( search );
-    this->iiu.datagramFlush ( guard, currentTime );
+    this->ring.makeInitialDue ();
+    this->startPacing ( guard );
 
     return noRestart;
 }
@@ -211,9 +288,8 @@ epicsTimerNotify::expireStatus searchBuckets::expire (
         return noRestart;
     }
 
-    searcher search ( this->iiu, guard, currentTime );
-    this->ring.tick ( search );
-    this->iiu.datagramFlush ( guard, currentTime );
+    this->ring.makeBucketDue ();
+    this->startPacing ( guard );
 
     return expireStatus ( restart,
         this->ring.expedited () ? fastTickPeriod : tickPeriod );
@@ -236,6 +312,11 @@ void searchBuckets::show ( unsigned level ) const
         ::printf ( "\texpedited search, %u fast ticks left\n",
             this->ring.fastTicksLeft () );
     }
+    ::printf ( "\tdue %u, window %u datagrams/slot (threshold %.1f), "
+        "reply ratio avg %.2f, slots good %lu congested %lu\n",
+        this->ring.dueCount (), this->pacer.window (),
+        this->pacer.windowThreshold (), this->pacer.replyRatioAverage (),
+        this->pacer.goodSlots (), this->pacer.congestedSlots () );
     if ( level > 0u ) {
         for ( unsigned i = 0u; i < searchRing < nciu > :: ringSize; i++ ) {
             if ( this->ring.bucketCount ( i ) ) {
