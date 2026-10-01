@@ -43,7 +43,8 @@ public:
 
     searchPacer () :
         windowSize ( 1.0 ), threshold ( maxWindow ), ratioAvg ( 1.0 ),
-        newest ( 0u ), nSlots ( 0u ), nGood ( 0u ), nBad ( 0u ) {}
+        newest ( 0u ), nSlots ( 0u ), rttSampled ( false ),
+        nGood ( 0u ), nBad ( 0u ) {}
 
     // datagrams the next slot may send
     unsigned window () const { return unsigned ( this->windowSize ); }
@@ -81,7 +82,11 @@ public:
                 if ( s.replies < s.names ) {
                     s.replies++;
                 }
-                return seqValid ? s.time : -1.0;
+                if ( seqValid ) {
+                    this->rttSampled = true;
+                    return s.time;
+                }
+                return -1.0;
             }
         }
         return -1.0;
@@ -127,6 +132,8 @@ public:
 
     double replyRatioAverage () const { return this->ratioAvg; }
     double windowThreshold () const { return this->threshold; }
+    // a reply could be attributed to its slot (round trip measured)
+    bool haveRoundTripSample () const { return this->rttSampled; }
     unsigned long goodSlots () const { return this->nGood; }
     unsigned long congestedSlots () const { return this->nBad; }
 
@@ -148,6 +155,7 @@ private:
     double ratioAvg;
     unsigned newest;
     unsigned nSlots;
+    bool rttSampled;
     unsigned long nGood, nBad;
 };
 

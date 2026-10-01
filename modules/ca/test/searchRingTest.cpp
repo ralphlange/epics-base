@@ -399,6 +399,7 @@ void testPacer ()
     epicsUInt32 seq = 0xfffffff0u; // wraps around below
 
     testOk ( pacer.window () == 1u, "window starts at 1" );
+    testOk ( ! pacer.haveRoundTripSample (), "no round trip sample yet" );
 
     // all requests answered: slow start up to the maximum
     std::vector < unsigned > windows;
@@ -413,6 +414,7 @@ void testPacer ()
         pacer.evaluate ( t, rtt );
         windows.push_back ( pacer.window () );
     }
+    testOk ( pacer.haveRoundTripSample (), "round trip sampled by replies" );
     testOk ( windows[0] == 2u && windows[1] == 4u && windows[2] == 8u &&
         windows[4] == 32u, "window doubles (%u %u %u ... %u)",
         windows[0], windows[1], windows[2], windows[4] );
@@ -472,7 +474,7 @@ void testPacer ()
 
 MAIN ( searchRingTest )
 {
-    testPlan ( 58 );
+    testPlan ( 60 );
     testBackoffSchedule ();
     testInstallAtCursor ();
     testCohortSplitting ();
