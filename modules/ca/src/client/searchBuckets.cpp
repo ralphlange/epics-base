@@ -22,8 +22,7 @@ const double searchBuckets::tickPeriod = 1.0;
 const double searchBuckets::fastTickPeriod = 0.2;
 const double searchBuckets::initialDelay = 0.01;
 const double searchBuckets::hurryUpHoldoff = 30.0;
-const double searchBuckets::minSlotPeriod = 0.032;
-const double searchBuckets::maxSlotPeriod = 1.0;
+const double searchBuckets::slotPeriod = 0.032;
 
 searchBuckets::searchBuckets (
     searchStrategyNotify & iiuIn,
@@ -122,9 +121,10 @@ void searchBuckets::uninstallChanDueToSuccessfulSearchResponse (
     this->uninstallChan ( guard, chan );
 
     // feedback for congestion control and the round trip estimate
-    double sent = this->pacer.reply ( respDatagramSeqNo, seqNumberIsValid );
+    const double now = currentTime - this->timeBase;
+    double sent = this->pacer.reply ( respDatagramSeqNo, seqNumberIsValid, now );
     if ( sent >= 0.0 ) {
-        this->iiu.updateRTTE ( guard, ( currentTime - this->timeBase ) - sent );
+        this->iiu.updateRTTE ( guard, now - sent );
     }
 }
 
@@ -163,21 +163,25 @@ void searchBuckets::hurryUp ( epicsGuard < epicsMutex > & guard )
 
 searchBuckets::searcher::searcher (
     searchStrategyNotify & iiuIn, epicsGuard < epicsMutex > & guardIn,
-    const epicsTime & currentTimeIn, unsigned maxDatagramsIn ) :
+    const epicsTime & currentTimeIn, unsigned maxDatagramsIn,
+    unsigned maxNamesIn ) :
     nDatagrams ( 0u ), nNames ( 0u ),
     iiu ( iiuIn ), guard ( guardIn ), currentTime ( currentTimeIn ),
-    maxDatagrams ( maxDatagramsIn )
+    maxDatagrams ( maxDatagramsIn ), maxNames ( maxNamesIn )
 {
 }
 
 //
 // Put a search request for the channel into the datagram,
 // sending the datagram and starting a new one if it is full.
-// Returns false if that would exceed the datagram budget
+// Returns false if that would exceed the budget of names or datagrams
 // (the datagram being filled is sent by the caller).
 //
 bool searchBuckets::searcher::operator () ( nciu & chan )
 {
+    if ( this->nNames >= this->maxNames ) {
+        return false;
+    }
     if ( chan.searchMsg ( this->guard ) ) {
         this->nNames++;
         return true;
@@ -225,21 +229,13 @@ epicsTimerNotify::expireStatus searchBuckets::paceExpire (
         return noRestart;
     }
 
-    double slotPeriod = this->iiu.getRTTE ( guard );
-    if ( slotPeriod < minSlotPeriod ) {
-        slotPeriod = minSlotPeriod;
-    }
-    else if ( slotPeriod > maxSlotPeriod ) {
-        slotPeriod = maxSlotPeriod;
-    }
-    // until a round trip was measured, the estimate is just its
-    // lower limit, so judge slots conservatively (as TCP's initial RTO)
+    // judge the slots whose replies should be in
     const double now = currentTime - this->timeBase;
-    this->pacer.evaluate ( now,
-        this->pacer.haveRoundTripSample () ? slotPeriod : maxSlotPeriod );
+    this->pacer.evaluate ( now, this->pacer.horizon ( slotPeriod ) );
 
     ca_uint32_t seqBegin = this->iiu.datagramSeqNumber ( guard );
-    searcher search ( this->iiu, guard, currentTime, this->pacer.window () );
+    searcher search ( this->iiu, guard, currentTime,
+        searchPacer::maxBurst, this->pacer.budget () );
     bool allSent = this->ring.sendDue ( search );
     if ( this->iiu.datagramFlush ( guard, currentTime ) ) {
         search.nDatagrams++;
@@ -315,11 +311,15 @@ void searchBuckets::show ( unsigned level ) const
         ::printf ( "\texpedited search, %u fast ticks left\n",
             this->ring.fastTicksLeft () );
     }
-    ::printf ( "\tdue %u, window %u datagrams/slot (threshold %.1f), "
-        "reply ratio avg %.2f, slots good %lu congested %lu\n",
-        this->ring.dueCount (), this->pacer.window (),
-        this->pacer.windowThreshold (), this->pacer.replyRatioAverage (),
-        this->pacer.goodSlots (), this->pacer.congestedSlots () );
+    ::printf ( "\tdue %u, names in flight %u, window %.0f names "
+        "(threshold %.0f), horizon %.3f s\n",
+        this->ring.dueCount (), this->pacer.namesInFlight (),
+        this->pacer.window (), this->pacer.windowThreshold (),
+        this->pacer.horizon ( slotPeriod ) );
+    ::printf ( "\treply ratio avg %.2f, slots good %lu congested %lu, "
+        "late replies %lu\n",
+        this->pacer.replyRatioAverage (), this->pacer.goodSlots (),
+        this->pacer.congestedSlots (), this->pacer.lateReplies () );
     if ( level > 0u ) {
         for ( unsigned i = 0u; i < searchRing < nciu > :: ringSize; i++ ) {
             if ( this->ring.bucketCount ( i ) ) {

@@ -389,92 +389,149 @@ void testBacklog ()
     emptyRing ( ring );
 }
 
-// Congestion control
+// Congestion control: a slot of 'names' names in 'names / 32' datagrams,
+// 'answered' of them answered 'delay' later
+const unsigned perDg = searchPacer::namesPerDatagram;
+
+epicsUInt32 sendSlot ( searchPacer & pacer, double t, epicsUInt32 & seq,
+    unsigned names, unsigned answered, double delay )
+{
+    unsigned dg = ( names + perDg - 1u ) / perDg;
+    epicsUInt32 first = seq;
+    pacer.slotSent ( t, seq, seq + dg - 1u, names );
+    for ( unsigned r = 0u; r < answered; r++ ) {
+        pacer.reply ( seq + r % dg, true, t + delay );
+    }
+    seq += dg;
+    return first;
+}
+
 void testPacer ()
 {
     testDiag ( "Pacer" );
     searchPacer pacer;
-    const double rtt = 0.05;
+    const double period = 0.032;
+    const double rtt = 0.01;
     double t = 0.0;
     epicsUInt32 seq = 0xfffffff0u; // wraps around below
 
-    testOk ( pacer.window () == 1u, "window starts at 1" );
-    testOk ( ! pacer.haveRoundTripSample (), "no round trip sample yet" );
+    testOk ( pacer.budget () == perDg, "window starts at one datagram's worth" );
+    testOk ( ! pacer.haveRoundTripSample () && pacer.horizon ( period ) == 1.0,
+        "no round trip sample yet, judged after 1s" );
 
     // all requests answered: slow start up to the maximum
-    std::vector < unsigned > windows;
+    std::vector < double > windows;
     for ( unsigned i = 0u; i < 12u; i++ ) {
-        unsigned w = pacer.window ();
-        pacer.slotSent ( t, seq, seq + w - 1u, 20u * w );
-        for ( unsigned r = 0u; r < 20u * w; r++ ) {
-            pacer.reply ( seq + r % w, true );
-        }
-        seq += w;
-        t += rtt;
-        pacer.evaluate ( t, rtt );
+        unsigned b = pacer.budget ();
+        sendSlot ( pacer, t, seq, b, b, rtt );
+        pacer.evaluate ( t + 0.05, pacer.horizon ( period ) );
         windows.push_back ( pacer.window () );
+        t += 0.05;
     }
     testOk ( pacer.haveRoundTripSample (), "round trip sampled by replies" );
-    testOk ( windows[0] == 2u && windows[1] == 4u && windows[2] == 8u &&
-        windows[4] == 32u, "window doubles (%u %u %u ... %u)",
-        windows[0], windows[1], windows[2], windows[4] );
+    testOk ( windows[0] == 2.0 * perDg && windows[1] == 4.0 * perDg &&
+        windows[2] == 8.0 * perDg, "window doubles (%.0f %.0f %.0f)",
+        windows[0], windows[1], windows[2] );
     testOk ( windows[11] == searchPacer::maxWindow,
-        "capped at %u", unsigned ( searchPacer::maxWindow ) );
+        "capped at %u names", unsigned ( searchPacer::maxWindow ) );
 
-    // replies are only judged after the round trip time
-    unsigned w = pacer.window ();
-    pacer.slotSent ( t, seq, seq + w - 1u, 100u );
-    seq += w;
-    pacer.evaluate ( t + rtt / 2.0, rtt );
-    testOk ( pacer.window () == w, "slot not judged before the round trip" );
+    // replies are only judged after the horizon
+    double w = pacer.window ();
+    sendSlot ( pacer, t, seq, 100u, 0u, 0.0 );
+    pacer.evaluate ( t + pacer.horizon ( period ) / 2.0, pacer.horizon ( period ) );
+    testOk ( pacer.window () == w && pacer.namesInFlight () == 100u,
+        "slot not judged before the horizon, its names in flight" );
 
-    // lost replies: window halves, then grows linearly
+    // lost replies: two slots sent before the reduction halve it once
     for ( unsigned r = 0u; r < 30u; r++ ) {
-        pacer.reply ( seq - 1u, true );
+        pacer.reply ( seq - 1u, true, t + rtt );
     }
-    t += rtt;
-    pacer.evaluate ( t, rtt );
-    testOk ( pacer.window () == w / 2u && pacer.congestedSlots () == 1u,
-        "30%% replies: window halved to %u", pacer.window () );
+    sendSlot ( pacer, t + period, seq, 100u, 30u, rtt );
+    t += 1.0;
+    pacer.evaluate ( t, pacer.horizon ( period ) );
+    testOk ( pacer.window () == w / 2.0 && pacer.congestedSlots () == 2u,
+        "30%% replies: window halved once to %.0f", pacer.window () );
+    testOk ( pacer.namesInFlight () == 0u, "judged names leave the flight" );
+
+    // then grows by one datagram's worth per window of names
     w = pacer.window ();
-    pacer.slotSent ( t, seq, seq + w - 1u, 10u );
-    for ( unsigned r = 0u; r < 10u; r++ ) {
-        pacer.reply ( seq, true );
-    }
-    seq += w;
-    t += rtt;
-    pacer.evaluate ( t, rtt );
-    testOk ( pacer.window () == w + 1u, "then grows by one (%u)", pacer.window () );
+    sendSlot ( pacer, t, seq, unsigned ( w ), unsigned ( w ), rtt );
+    t += 0.05;
+    pacer.evaluate ( t, pacer.horizon ( period ) );
+    testOk ( pacer.window () > w && pacer.window () <= w + perDg + 0.001,
+        "then grows linearly (%.0f -> %.0f)", w, pacer.window () );
 
     // a late reply is attributed to its slot, unknown ones are ignored
-    double sent = pacer.reply ( seq - 1u, true );
-    testOk ( sent == t - rtt, "late reply: send time of its slot" );
-    testOk ( pacer.reply ( seq + 1000u, true ) < 0.0, "unknown sequence number ignored" );
+    double h = pacer.horizon ( period );
+    double sent = pacer.reply ( seq - 1u, true, t + 2.0 );
+    testOk ( sent == t - 0.05 && pacer.lateReplies () == 1u,
+        "late reply: send time of its slot" );
+    testOk ( pacer.reply ( seq + 1000u, true, t ) < 0.0,
+        "unknown sequence number ignored" );
+    for ( unsigned r = 0u; r < 20u; r++ ) {
+        pacer.reply ( seq - 1u, true, t + 2.0 );
+    }
+    testOk ( pacer.horizon ( period ) > 1.0,
+        "late replies lengthen the horizon (%.3f -> %.3f)",
+        h, pacer.horizon ( period ) );
 
-    // only nonexistent names: the average adapts, window recovers
+    // only nonexistent names: the average adapts, the window is not frozen
     searchPacer missing;
-    unsigned minWin = 99u;
     for ( unsigned i = 0u; i < 60u; i++ ) {
-        unsigned win = missing.window ();
-        missing.slotSent ( t, seq, seq + win - 1u, 20u * win );
-        seq += win;
-        t += rtt;
-        missing.evaluate ( t, rtt );
-        if ( missing.window () < minWin ) {
-            minWin = missing.window ();
-        }
+        sendSlot ( missing, t, seq, missing.budget (), 0u, 0.0 );
+        t += 1.0;
+        missing.evaluate ( t, missing.horizon ( period ) );
     }
     testOk ( missing.replyRatioAverage () < 0.02,
         "reply ratio average adapted (%.3f)", missing.replyRatioAverage () );
-    testOk ( missing.window () > 1u,
-        "window recovers when no names are found (%u)", missing.window () );
+    testOk ( missing.window () > searchPacer::minWindow,
+        "window grows when no names are found (%.0f)", missing.window () );
+}
+
+// Throughput follows window / latency (e.g. gateways replying late)
+void testPacerLatency ()
+{
+    testDiag ( "Pacer, late replies" );
+    searchPacer pacer;
+    const double period = 0.032;
+    const double latency = 0.3;
+    double t = 0.0;
+    epicsUInt32 seq = 0u;
+
+    pacer.slotSent ( t, seq, seq, perDg );
+    seq++;
+    testOk ( pacer.budget () == 0u && pacer.namesInFlight () == perDg,
+        "budget used up while in flight" );
+    for ( unsigned r = 0u; r < perDg; r++ ) {
+        pacer.reply ( seq - 1u, true, t + latency );
+    }
+    testOk ( pacer.namesInFlight () == 0u && pacer.budget () == perDg,
+        "answered names leave the flight, window unchanged until judged" );
+    pacer.evaluate ( t + 1.0, pacer.horizon ( period ) );
+    testOk ( pacer.window () == 2.0 * perDg && pacer.goodSlots () == 1u &&
+        pacer.horizon ( period ) > latency,
+        "judged good, horizon covers the reply delay (%.3f)",
+        pacer.horizon ( period ) );
+
+    // names stay in flight for 'latency': one window per round trip
+    t = 2.0;
+    unsigned sent = 0u;
+    for ( double s = t; s < t + latency - period / 2.0; s += period ) {
+        unsigned b = pacer.budget ();
+        if ( b ) {
+            pacer.slotSent ( s, seq, seq, b );
+            seq++;
+            sent += b;
+        }
+    }
+    testOk ( sent == 2u * perDg, "one window (%u names) per round trip", sent );
 }
 
 } // namespace
 
 MAIN ( searchRingTest )
 {
-    testPlan ( 60 );
+    testPlan ( 66 );
     testBackoffSchedule ();
     testInstallAtCursor ();
     testCohortSplitting ();
@@ -482,5 +539,6 @@ MAIN ( searchRingTest )
     testUninstall ();
     testBacklog ();
     testPacer ();
+    testPacerLatency ();
     return testDone ();
 }
