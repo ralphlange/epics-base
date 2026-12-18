@@ -687,11 +687,14 @@ EPICS_CA_SEARCH_ALGORITHM environment variable (case insensitive):</p>
     all unresolved channels are searched for once more within about 6
     seconds without changing their backoff state.
     Going beyond the specification, the search requests that are due
-    are paced: they are sent in slots of one estimated round trip time,
-    with the number of datagrams per slot adapted to the fraction of
-    requests that get replies (similar to the congestion control of the
-    LEGACY algorithm), so that small servers and the client's own
-    receive buffer are not overwhelmed by bursts.</dd>
+    are paced: similar to TCP's congestion window, a window limits the
+    number of names that were searched for, but neither answered nor
+    given up on after a time learned from the delays of the replies.
+    The window is adapted to the fraction of requests that get replies,
+    so that small servers and the client's own receive buffer are not
+    overwhelmed by bursts, while late replies (e.g. from CA gateways
+    that reply once they have connected the PV upstream) are not taken
+    for losses.</dd>
 </dl>
 
 <p>Any other value prints a warning and selects LEGACY.</p>

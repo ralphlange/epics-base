@@ -12,8 +12,8 @@
  * Drives a searchRing (the timer wheel bookkeeping) with a periodic
  * tick timer and a one-shot timer that coalesces newly created
  * channels. Both make channels due; a pacing timer then sends the
- * due channels' search requests in slots of one round trip time,
- * with the number of datagrams per slot controlled by a searchPacer.
+ * due channels' search requests in slots at a fixed cadence, as many
+ * as the window of names in flight of a searchPacer allows.
  *
  * Author: Ralph Lange
  */
@@ -33,8 +33,7 @@ public:
     static const double fastTickPeriod;     // 200 ms
     static const double initialDelay;       // 10 ms
     static const double hurryUpHoldoff;     // 30 s
-    static const double minSlotPeriod;      // 32 ms
-    static const double maxSlotPeriod;      // 1 s
+    static const double slotPeriod;         // 32 ms
 
     searchBuckets ( searchStrategyNotify &, epicsTimerQueue &, epicsMutex & );
     ~searchBuckets ();
@@ -77,7 +76,8 @@ private:
     class searcher {
     public:
         searcher ( searchStrategyNotify &, epicsGuard < epicsMutex > &,
-            const epicsTime & currentTime, unsigned maxDatagrams );
+            const epicsTime & currentTime, unsigned maxDatagrams,
+            unsigned maxNames );
         bool operator () ( nciu & );
         unsigned nDatagrams;    // sent
         unsigned nNames;
@@ -86,6 +86,7 @@ private:
         epicsGuard < epicsMutex > & guard;
         const epicsTime & currentTime;
         const unsigned maxDatagrams;
+        const unsigned maxNames;
         searcher & operator = ( const searcher & );
     };
 
