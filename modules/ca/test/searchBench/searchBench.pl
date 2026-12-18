@@ -19,9 +19,11 @@ use warnings;
 
 use FindBin qw($Bin);
 use Getopt::Long;
+use IO::Socket::INET;
 use POSIX qw(:sys_wait_h);
 use Time::HiRes qw(sleep time);
 
+my @origArgs = @ARGV;
 my @algos = ('LEGACY', 'RING');
 my $only = '';
 my $quick = 0;
@@ -31,6 +33,9 @@ my $out = '';
 my $bindir = '';
 my $keep = '';
 my $verbose = 0;
+my $gwAlgo = 'LEGACY';
+my $repeat = 1;
+my %set;
 
 GetOptions(
     'algo=s'     => sub { @algos = split /,/, uc $_[1] },
@@ -42,12 +47,18 @@ GetOptions(
     'bindir=s'   => \$bindir,
     'keep=s'     => \$keep,
     'verbose'    => \$verbose,
+    'gwalgo=s'   => \$gwAlgo,
+    'repeat=i'   => \$repeat,
+    'set=s'      => sub { for (split /,/, $_[1]) { my ($k, $v) = split /=/, $_, 2; $set{$k} = $v } },
 ) or usage();
 
 sub usage {
     print STDERR <<"EOT";
 Usage: $0 [options]
   --algo LEGACY,RING   algorithms to compare (default both)
+  --gwalgo ALGO        algorithm of the simulated gateways (default LEGACY)
+  --repeat N           run each scenario N times, report the median
+  --set k=v,...        override scenario parameters (iocs, pvs, time, ioc, gw, ...)
   --scenario a,b       run only these scenarios (see --list)
   --quick              scaled down PV counts and run times
   --list               list scenarios and exit
@@ -71,6 +82,9 @@ EOT
 #                    connection latency is measured from start time
 #                    for the PVs of the given IOCs
 #   load             [ from, to ] window for the search load rate
+#   chain            number of simulated CA gateways between the client
+#                    and the IOCs (each tier on its own ports)
+#   gw               extra searchBenchIoc options for the gateways
 #   q                overrides for --quick
 my @scenarios = (
     {   name => 'one-ioc-few',
@@ -100,6 +114,22 @@ my @scenarios = (
         desc => 'client start, small IOCs: UDP queue of 8 datagrams served at 100/s, excess dropped',
         iocs => 20, pvs => 2000, time => 60, ioc => '-Q 8 -R 100',
         q => { iocs => 10, time => 40 },
+    },
+    {   name => 'embedded-iocs',
+        desc => 'client start, small embedded IOCs: UDP queue of 8 datagrams, '
+              . 'serving a datagram takes 2ms + 0.2ms per name, excess dropped',
+        iocs => 100, pvs => 1000, time => 90, ioc => '-Q 8 -R 500 -N 5000',
+        q => { iocs => 50, time => 60 },
+    },
+    {   name => 'embedded-mixed',
+        desc => 'client start, every 5th IOC is a small embedded one as in embedded-iocs',
+        iocs => 100, pvs => 1000, time => 90, ioc => '-S 0-99/5 -Q 8 -R 500 -N 5000',
+        q => { iocs => 50, time => 60, ioc => '-S 0-49/5 -Q 8 -R 500 -N 5000' },
+    },
+    {   name => 'gateway-chain',
+        desc => 'client start, 3 CA gateways in a row (cold caches), IOCs behind the third',
+        iocs => 100, pvs => 1000, time => 90, chain => 3,
+        q => { iocs => 50, time => 60 },
     },
     {   name => 'missing',
         desc => 'steady state search load for nonexistent PVs',
@@ -151,6 +181,32 @@ my @scenarios = (
         [ 'long', 120, 180, 60, 120 ] )),
 );
 
+# Some systems divert loopback traffic to 127.0.0.1 (e.g. WSL in mirrored
+# networking mode), losing the simulated IOCs' replies to the client.
+# Then run in a private network namespace (needs unprivileged user
+# namespaces), where the loopback interface is a plain one.
+if (!$list && !loopbackWorks()) {
+    die "Datagrams from 127.0.1.1 to 127.0.0.1 are lost, even in a private "
+      . "network namespace\n" if $ENV{SEARCHBENCH_NETNS};
+    print STDERR "Loopback diverts traffic to 127.0.0.1, "
+               . "running in a private network namespace\n";
+    $ENV{SEARCHBENCH_NETNS} = 1;
+    exec 'unshare', '-rn', 'sh', '-c', 'ip link set lo up && exec "$0" "$@"',
+        $^X, $0, @origArgs;
+    die "Can't run unshare: $!\n";
+}
+
+sub loopbackWorks {
+    my $rx = IO::Socket::INET->new(Proto => 'udp', LocalAddr => '127.0.0.1')
+        or return 0;
+    my $tx = IO::Socket::INET->new(Proto => 'udp', LocalAddr => '127.0.1.1',
+        PeerAddr => '127.0.0.1', PeerPort => $rx->sockport) or return 0;
+    $tx->send('probe');
+    my $rin = '';
+    vec($rin, fileno($rx), 1) = 1;
+    return select($rin, undef, undef, 0.5) > 0;
+}
+
 if ($list) {
     printf "%-26s %s\n", $_->{name}, $_->{desc} for @scenarios;
     exit 0;
@@ -197,14 +253,20 @@ for my $sc (@run) {
     if ($quick && $sc->{q}) {
         %p = (%p, %{$sc->{q}});
     }
+    %p = (%p, %set);
     $p{missing} ||= 0;
     $p{phases} ||= [ [ 'after client start', 0, 0, $p{iocs} - 1 ] ];
     $p{load} ||= [ 0, $p{time} ];
 
     my %res;
     for my $algo (@algos) {
-        printf STDERR "== %s (%s) ...\n", $p{name}, $algo;
-        $res{$algo} = runOne(\%p, $algo);
+        my @r;
+        for my $n (1 .. $repeat) {
+            printf STDERR "== %s (%s)%s ...\n", $p{name}, $algo,
+                ($repeat > 1 ? " run $n" : '');
+            push @r, runOne(\%p, $algo, $n);
+        }
+        $res{$algo} = median(\%p, @r);
     }
     push @report, formatScenario(\%p, \%res);
     print $report[-1];
@@ -216,7 +278,8 @@ waitpid $repPid, 0;
 if ($out) {
     open my $fh, '>', $out or die "Can't write $out: $!\n";
     print $fh "# CA search benchmark\n\n";
-    print $fh "Algorithms: @algos", ($quick ? ' (quick mode)' : ''), "\n\n";
+    print $fh "Algorithms: @algos", ($quick ? ' (quick mode)' : ''),
+        "; simulated gateways: $gwAlgo\n\n";
     print $fh @report;
     close $fh;
     print STDERR "Report written to $out\n";
@@ -241,13 +304,22 @@ sub spawn {
 }
 
 sub runOne {
-    my ($p, $algo) = @_;
-    my $tag = "$p->{name}-$algo";
+    my ($p, $algo, $n) = @_;
+    my $tag = "$p->{name}-$algo-$n";
     my $dir = $keep || ($ENV{TMPDIR} || '/tmp');
     my $iocOut = "$dir/$tag.ioc.txt";
     my $cliOut = "$dir/$tag.client.txt";
+    my $chain = $p->{chain} || 0;
 
-    local $ENV{EPICS_CA_SEARCH_ALGORITHM} = $algo;
+    # tier k (0 = client) searches on port P+2k, its repeater is on P+2k+1;
+    # gateway k serves tier k-1 and is a client in tier k
+    my @tierRep;
+    for my $k (1 .. $chain) {
+        local $ENV{EPICS_CA_REPEATER_PORT} = $portBase + 2 * $k + 1;
+        push @tierRep, spawn('', $repeater);
+    }
+    sleep 0.5 if $chain;
+
     # the simulator's time base starts 1s after its start, with the client
     my @ioc = ("$bindir/searchBenchIoc", '-n', $p->{iocs}, '-p', $p->{pvs},
         '-o', 1, '-t', $p->{time} + 1, split(' ', $p->{ioc} || ''));
@@ -256,18 +328,66 @@ sub runOne {
     print STDERR "   @ioc\n   @cli\n" if $verbose;
 
     my $udpErrors = udpRcvbufErrors();
-    my $iocPid = spawn($iocOut, @ioc);
+    my ($iocPid, @gwPids, @gwOut);
+    {
+        local $ENV{EPICS_CA_SERVER_PORT} = $portBase + 2 * $chain;
+        local $ENV{EPICS_CA_REPEATER_PORT} = $portBase + 2 * $chain + 1;
+        $iocPid = spawn($iocOut, @ioc);
+    }
+    for my $k (reverse 1 .. $chain) {
+        local $ENV{EPICS_CA_SERVER_PORT} = $portBase + 2 * $k;
+        local $ENV{EPICS_CA_REPEATER_PORT} = $portBase + 2 * $k + 1;
+        local $ENV{EPICS_CA_SEARCH_ALGORITHM} = $gwAlgo;
+        my @gw = ("$bindir/searchBenchIoc", '-G', '-A', "127.1.0.$k",
+            '-P', $portBase + 2 * ($k - 1), '-r', $portBase + 2 * ($k - 1) + 1,
+            '-o', 1, '-t', $p->{time} + 1, split(' ', $p->{gw} || ''));
+        print STDERR "   gateway $k: @gw\n" if $verbose;
+        $gwOut[$k] = "$dir/$tag.gw$k.txt";
+        $gwPids[$k] = spawn($gwOut[$k], @gw);
+    }
     sleep 1.0;    # let the simulated IOCs set up their sockets
-    my $cliPid = spawn($cliOut, @cli);
+    my $cliPid;
+    {
+        local $ENV{EPICS_CA_SEARCH_ALGORITHM} = $algo;
+        $cliPid = spawn($cliOut, @cli);
+    }
     waitpid $cliPid, 0;
     my $cliStatus = $?;
     waitpid $iocPid, 0;
+    waitpid $gwPids[$_], 0 for 1 .. $chain;
+    kill 'TERM', @tierRep;
+    waitpid $_, 0 for @tierRep;
 
-    my $r = parseRun($p, $iocOut, $cliOut);
+    # with gateways, the search load is the one the first gateway sees
+    my $r = parseRun($p, $iocOut, $cliOut, $chain ? $gwOut[1] : undef);
+    for my $k (1 .. $chain) {
+        $r->{gw}[$k] = parseStat($gwOut[$k]);
+    }
     $r->{udpErrors} = udpRcvbufErrors() - $udpErrors;
     $r->{error} = "client exit status $cliStatus" if $cliStatus;
-    unlink $iocOut, $cliOut unless $keep;
+    unlink $iocOut, $cliOut, grep { defined } @gwOut unless $keep;
     return $r;
+}
+
+sub parseStat {
+    my ($file) = @_;
+    my %stat;
+    open my $f, '<', $file or return \%stat;
+    while (<$f>) {
+        $stat{$1} = $2 if /^STAT (\S+) (\d+)/;
+    }
+    return \%stat;
+}
+
+# the run with the median t90 of the first phase
+sub median {
+    my ($p, @r) = @_;
+    return $r[0] if @r == 1;
+    my $key = sub { $_[0]{lat}[0]{90} // 1e9 };
+    my @s = sort { $key->($a) <=> $key->($b) } @r;
+    my $m = $s[$#s / 2];
+    $m->{spread} = join(' / ', map { fmtT($_->{lat}[0]{90}) } @r);
+    return $m;
 }
 
 # system-wide count of UDP datagrams dropped by full receive buffers
@@ -285,7 +405,7 @@ sub udpRcvbufErrors {
 }
 
 sub parseRun {
-    my ($p, $iocOut, $cliOut) = @_;
+    my ($p, $iocOut, $cliOut, $loadOut) = @_;
     my (@bins, %r);
     open my $c, '<', $cliOut or die "$cliOut: $!\n";
     while (<$c>) {
@@ -297,13 +417,15 @@ sub parseRun {
     close $c;
 
     my (%rate, %stat);
-    open my $i, '<', $iocOut or die "$iocOut: $!\n";
+    my $lf = $loadOut || $iocOut;
+    open my $i, '<', $lf or die "$lf: $!\n";
     while (<$i>) {
         if (/^RATE (\d+) (\d+) (\d+)/) { $rate{$1} = [ $2, $3 ] }
         elsif (/^STAT (\S+) (\d+)/) { $stat{$1} = $2 }
     }
     close $i;
     $r{stat} = \%stat;
+    $r{iocStat} = parseStat($iocOut);
 
     # search load seen by one IOC in the load window (names/s)
     my ($from, $to) = @{$p->{load}};
@@ -386,10 +508,27 @@ sub formatScenario {
     $row->('search names sent (total)', sub { $_[0]{stat}{names} // '?' });
     if ($p->{ioc} && $p->{ioc} =~ /-Q/) {
         $row->('datagrams dropped, all IOCs', sub { $_[0]{stat}{dropped} // '?' });
+        $row->('datagrams dropped per IOC (% of received)', sub {
+            my $st = $_[0]{stat};
+            return '?' unless $st->{dgrams};
+            sprintf('%.0f%%', 100 * $st->{dropped} / $p->{iocs} / $st->{dgrams});
+        });
     }
     $row->('UDP datagrams lost in receive buffers', sub { $_[0]{udpErrors} });
     if ($p->{missing}) {
         $row->('search attempts per missing PV', sub { $_[0]{attempts} // '?' });
+    }
+    if ($p->{chain}) {
+        $row->('search names reaching the IOCs', sub { $_[0]{iocStat}{names} // '?' });
+        for my $k (1 .. $p->{chain}) {
+            $row->("gateway $k: immediate / async replies / timed out", sub {
+                my $g = $_[0]{gw}[$k] || {};
+                join(' / ', map { $g->{$_} // '?' } qw(gwImmediate gwAsyncReplies gwTimedOut));
+            });
+        }
+    }
+    if ($repeat > 1) {
+        $row->("t90 of the $repeat runs (s)", sub { $_[0]{spread} // '' });
     }
     for my $a (@a) {
         $s .= "\n**$a: $res->{$a}{error}**\n" if $res->{$a}{error};
