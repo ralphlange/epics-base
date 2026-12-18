@@ -17,9 +17,21 @@
  * - it sends beacons to the CA repeater on 127.0.0.1:<port+1>,
  *   starting fast and backing off like RSRV.
  * A small IOC is simulated by a bounded queue for incoming datagrams
- * that is served at a limited rate, dropping datagrams when full.
+ * that is served at a limited rate, dropping datagrams when full;
+ * serving a datagram takes a fixed time plus a time per name.
  * IOCs can start late and be rebooted (down for some time) following
  * a timeline given on the command line.
+ *
+ * In gateway mode (-G) the process simulates one CA gateway instead,
+ * serving the PVs of its upstream side, which is a real CA client
+ * context configured by the usual EPICS_CA_... variables. As the
+ * CA gateway, it answers a search immediately only for PVs connected
+ * upstream. For an unknown PV it creates an upstream channel and
+ * holds the reply back (asynchronous pvExistTest) until the channel
+ * connects. A PV still not connected after the connect timeout is
+ * dead: pending replies are discarded and searches are not answered
+ * until it connects (the upstream channel keeps searching) or is
+ * forgotten after the dead timeout.
  *
  * A passive observer (always up, never replying) records the search
  * load on the loopback "network", independent of the IOCs' state.
@@ -33,6 +45,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -52,6 +65,7 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 
+#include "cadef.h"
 #include "epicsGetopt.h"
 #include "caProto.h"
 
@@ -71,9 +85,17 @@ struct config {
     double replyDelay;      // s
     unsigned queueSize;     // datagrams, 0 = unlimited
     double serviceRate;     // datagrams/s, 0 = unlimited
+    double nameRate;        // names/s, 0 = unlimited
+    unsigned smallFirst;    // -d -Q -R -N apply to these IOCs only
+    unsigned smallLast;
+    unsigned smallStep;
     double offset;          // time base starts this long after program start
     double runTime;         // s after time base start
     bool beacons;
+    bool gateway;
+    const char * address;   // own address (gateway), 0 = by index
+    double connectTimeout;  // gateway, s
+    double deadTimeout;     // gateway, s
 };
 
 config cfg;
@@ -121,6 +143,7 @@ struct datagram {
     double due;
     sockaddr_in addr;
     std::string data;
+    unsigned names;
 };
 
 struct connection {
@@ -136,9 +159,66 @@ struct stats {
     std::vector < unsigned long > rateDg, rateNames;
 };
 
+
+// a search reply held back until the PV connects upstream
+struct pendingReply {
+    sockaddr_in addr;
+    unsigned seq, seqValid;
+    unsigned cid;
+};
+
+// a PV known to the gateway
+struct gwPv {
+    enum state_t { connecting, connected, dead };
+    state_t state;
+    double since;           // of the state
+    chid ch;
+    std::string name;
+    std::vector < pendingReply > pending;
+};
+
+// the gateway's PV cache and upstream side
+class gateway {
+public:
+    gateway () : ctx ( 0 ), udpTx ( -1 ), created ( 0u ), immediate ( 0u ),
+        asyncReplies ( 0u ), discarded ( 0u ), timedOut ( 0u ),
+        connectedLate ( 0u ), forgotten ( 0u ), nextHousekeeping ( 0.0 )
+    {
+        pthread_mutex_init ( &this->lock, 0 );
+    }
+    void init ();
+    void attach () { ca_attach_context ( this->ctx ); }
+    void setSocket ( int fd ) { this->udpTx = fd; }
+    bool search ( const std::string & name, const sockaddr_in & from,
+        unsigned seq, unsigned seqValid, unsigned cid );
+    bool isConnected ( const std::string & name );
+    void createChannels ();
+    void housekeeping ();
+    void report ();
+private:
+    pthread_mutex_t lock;
+    std::map < std::string, gwPv * > pvs;
+    std::vector < gwPv * > toCreate;    // server thread only
+    ca_client_context * ctx;
+    int udpTx;
+    unsigned long created, immediate, asyncReplies, discarded,
+        timedOut, connectedLate, forgotten;
+    double nextHousekeeping;
+    static void connectionHandler ( struct connection_handler_args );
+    void connection ( gwPv & pv, bool up );
+    void sendReply ( const pendingReply & );
+};
+
+gateway gw;
+
 class ioc {
 public:
     ioc ( unsigned index );
+    bool isSmall () const
+    {
+        return this->index >= cfg.smallFirst && this->index <= cfg.smallLast &&
+            ( this->index - cfg.smallFirst ) % cfg.smallStep == 0u;
+    }
     void requestUp () { __sync_lock_test_and_set ( &this->wantUp, 1 ); }
     void requestDown () { __sync_lock_test_and_set ( &this->wantUp, 0 ); }
     void stop () { __sync_lock_test_and_set ( &this->stopFlag, 1 ); }
@@ -156,7 +236,8 @@ private:
     std::vector < connection > conns;
     std::deque < datagram > rxQueue;     // received, waiting for service
     std::deque < datagram > txQueue;     // replies, waiting for their due time
-    double nextService;
+    double serviceEnd;      // of the datagram in service
+    bool inService;         // first datagram of rxQueue
     double nextBeacon, beaconPeriod;
     unsigned beaconsSent;
     unsigned nextSid;
@@ -172,19 +253,22 @@ private:
     void sendBeacon ();
     void acceptConnections ();
     bool serviceConnection ( connection & );
-    void count ( const std::string & data, bool dropped );
+    unsigned count ( const std::string & data, bool dropped );
     bool hosts ( const char * name, size_t len ) const;
 };
 
 ioc::ioc ( unsigned indexIn ) :
     index ( indexIn ), wantUp ( 0 ), stopFlag ( 0 ), up ( false ),
     udpRx ( -1 ), udpTx ( -1 ), tcpListen ( -1 ),
-    nextService ( 0.0 ), nextBeacon ( 0.0 ), beaconPeriod ( 0.0 ),
+    serviceEnd ( 0.0 ), inService ( false ), nextBeacon ( 0.0 ), beaconPeriod ( 0.0 ),
     beaconsSent ( 0u ), nextSid ( 1u )
 {
     char buf[32];
     sprintf ( buf, "127.0.%u.%u", 1u + indexIn / 254u, 1u + indexIn % 254u );
-    inet_pton ( AF_INET, buf, &this->addr );
+    if ( inet_pton ( AF_INET, cfg.address ? cfg.address : buf, &this->addr ) != 1 ) {
+        fprintf ( stderr, "bad address\n" );
+        exit ( 1 );
+    }
     size_t nSec = size_t ( cfg.runTime ) + 2u;
     this->st.rateDg.resize ( nSec );
     this->st.rateNames.resize ( nSec );
@@ -251,6 +335,9 @@ void ioc::goUp ()
     sa.sin_addr = this->addr;
     sa.sin_port = 0;
     if ( bind ( this->udpTx, ( sockaddr * ) &sa, sizeof ( sa ) ) ) die ( "bind udp tx" );
+    if ( cfg.gateway ) {
+        gw.setSocket ( this->udpTx );
+    }
 
     this->tcpListen = socket ( AF_INET, SOCK_STREAM, 0 );
     if ( this->tcpListen < 0 ) die ( "socket" );
@@ -263,7 +350,7 @@ void ioc::goUp ()
     this->beaconsSent = 0u;
     this->beaconPeriod = BEACON_MIN_PERIOD;
     this->nextBeacon = now ();
-    this->nextService = now ();
+    this->inService = false;
     this->up = true;
 }
 
@@ -279,11 +366,12 @@ void ioc::goDown ()
     this->conns.clear ();
     this->rxQueue.clear ();
     this->txQueue.clear ();
+    this->inService = false;
     this->up = false;
 }
 
 // count the search requests of a datagram as received load
-void countLoad ( stats & st, const char * data, size_t size )
+unsigned countLoad ( stats & st, const char * data, size_t size )
 {
     double t = tRel ();
     unsigned long names = 0;
@@ -301,14 +389,16 @@ void countLoad ( stats & st, const char * data, size_t size )
         st.rateDg[size_t ( t )]++;
         st.rateNames[size_t ( t )] += names;
     }
+    return unsigned ( names );
 }
 
-void ioc::count ( const std::string & data, bool dropped )
+unsigned ioc::count ( const std::string & data, bool dropped )
 {
-    countLoad ( this->st, data.data (), data.size () );
+    unsigned names = countLoad ( this->st, data.data (), data.size () );
     if ( dropped ) {
         this->st.dropped++;
     }
+    return names;
 }
 
 void ioc::receiveDatagrams ()
@@ -323,8 +413,10 @@ void ioc::receiveDatagrams ()
             break;
         }
         dg.data.assign ( buf, n );
-        bool full = cfg.queueSize && this->rxQueue.size () >= cfg.queueSize;
-        this->count ( dg.data, full );
+        // the datagram in service is no longer queued
+        size_t queued = this->rxQueue.size () - ( this->inService ? 1u : 0u );
+        bool full = this->isSmall () && cfg.queueSize && queued >= cfg.queueSize;
+        dg.names = this->count ( dg.data, full );
         if ( ! full ) {
             this->rxQueue.push_back ( dg );
         }
@@ -352,9 +444,12 @@ void ioc::serviceDatagram ( const datagram & in )
             seqValid = ntohs ( h->m_dataType ) & sequenceNoIsValid;
             break;
         case CA_PROTO_SEARCH:
-            if ( this->hosts ( payload, strnlen ( payload, postsize ) ) ) {
+            if ( cfg.gateway ?
+                    gw.search ( std::string ( payload, strnlen ( payload, postsize ) ),
+                        in.addr, seq, seqValid, ntohl ( h->m_available ) ) :
+                    this->hosts ( payload, strnlen ( payload, postsize ) ) ) {
                 if ( reply.size () + 2 * sizeof ( caHdr ) + 8u > MAX_REPLY_DGRAM ) {
-                    datagram out = { now () + cfg.replyDelay, in.addr, reply };
+                    datagram out = { now () + ( this->isSmall () ? cfg.replyDelay : 0.0 ), in.addr, reply, 0u };
                     this->txQueue.push_back ( out );
                     reply.clear ();
                 }
@@ -377,7 +472,7 @@ void ioc::serviceDatagram ( const datagram & in )
         pos += sizeof ( caHdr ) + postsize;
     }
     if ( ! reply.empty () ) {
-        datagram out = { now () + cfg.replyDelay, in.addr, reply };
+        datagram out = { now () + ( this->isSmall () ? cfg.replyDelay : 0.0 ), in.addr, reply, 0u };
         this->txQueue.push_back ( out );
     }
 }
@@ -478,7 +573,9 @@ bool ioc::serviceConnection ( connection & c )
 
         switch ( ntohs ( h->m_cmmd ) ) {
         case CA_PROTO_CREATE_CHAN:
-            if ( this->hosts ( payload, strnlen ( payload, postsize ) ) ) {
+            if ( cfg.gateway ?
+                    gw.isConnected ( std::string ( payload, strnlen ( payload, postsize ) ) ) :
+                    this->hosts ( payload, strnlen ( payload, postsize ) ) ) {
                 putHdr ( c.out, CA_PROTO_ACCESS_RIGHTS, 0, 0, 0, cid,
                     CA_PROTO_ACCESS_RIGHT_READ | CA_PROTO_ACCESS_RIGHT_WRITE );
                 putHdr ( c.out, CA_PROTO_CREATE_CHAN, 0, DBR_DOUBLE_TYPE, 1,
@@ -520,6 +617,9 @@ bool ioc::serviceConnection ( connection & c )
 void ioc::run ()
 {
     std::vector < pollfd > fds;
+    if ( cfg.gateway ) {
+        gw.attach ();
+    }
     while ( ! __sync_fetch_and_add ( &this->stopFlag, 0 ) ) {
         bool want = __sync_fetch_and_add ( &this->wantUp, 0 ) != 0;
         if ( want && ! this->up ) {
@@ -541,16 +641,30 @@ void ioc::run ()
             }
             timeout = std::min ( timeout, this->nextBeacon - t );
         }
-        while ( ! this->rxQueue.empty () && t >= this->nextService ) {
+        // serve datagrams one at a time, replying when done
+        while ( ! this->rxQueue.empty () ) {
+            if ( ! this->inService ) {
+                double cost = 0.0;
+                if ( this->isSmall () && cfg.serviceRate > 0.0 ) {
+                    cost += 1.0 / cfg.serviceRate;
+                }
+                if ( this->isSmall () && cfg.nameRate > 0.0 ) {
+                    cost += this->rxQueue.front ().names / cfg.nameRate;
+                }
+                this->serviceEnd = std::max ( this->serviceEnd, t - cost ) + cost;
+                this->inService = true;
+            }
+            if ( t < this->serviceEnd ) {
+                timeout = std::min ( timeout, this->serviceEnd - t );
+                break;
+            }
             this->serviceDatagram ( this->rxQueue.front () );
             this->rxQueue.pop_front ();
-            if ( cfg.serviceRate > 0.0 ) {
-                this->nextService = std::max ( this->nextService, t - 1.0 / cfg.serviceRate )
-                    + 1.0 / cfg.serviceRate;
-            }
+            this->inService = false;
         }
-        if ( ! this->rxQueue.empty () ) {
-            timeout = std::min ( timeout, this->nextService - t );
+        if ( cfg.gateway ) {
+            gw.createChannels ();
+            gw.housekeeping ();
         }
         this->sendReplies ();
         if ( ! this->txQueue.empty () ) {
@@ -593,6 +707,183 @@ void ioc::run ()
     }
 }
 
+void gateway::init ()
+{
+    if ( ca_context_create ( ca_enable_preemptive_callback ) != ECA_NORMAL ) {
+        fprintf ( stderr, "ca_context_create failed\n" );
+        exit ( 1 );
+    }
+    this->ctx = ca_current_context ();
+}
+
+// a search request: true to reply now, else the reply (if any) is sent
+// when the PV connects upstream
+bool gateway::search ( const std::string & name, const sockaddr_in & from,
+    unsigned seq, unsigned seqValid, unsigned cid )
+{
+    pthread_mutex_lock ( &this->lock );
+    std::map < std::string, gwPv * >::iterator it = this->pvs.find ( name );
+    gwPv * pv;
+    if ( it == this->pvs.end () ) {
+        pv = new gwPv;
+        pv->state = gwPv::connecting;
+        pv->since = now ();
+        pv->ch = 0;
+        pv->name = name;
+        this->pvs[name] = pv;
+        this->toCreate.push_back ( pv );
+    }
+    else {
+        pv = it->second;
+    }
+    bool replyNow = false;
+    if ( pv->state == gwPv::connected ) {
+        replyNow = true;
+        this->immediate++;
+    }
+    else if ( pv->state == gwPv::connecting ) {
+        pendingReply r = { from, seq, seqValid, cid };
+        pv->pending.push_back ( r );
+    }
+    pthread_mutex_unlock ( &this->lock );
+    return replyNow;
+}
+
+bool gateway::isConnected ( const std::string & name )
+{
+    pthread_mutex_lock ( &this->lock );
+    std::map < std::string, gwPv * >::iterator it = this->pvs.find ( name );
+    bool conn = it != this->pvs.end () && it->second->state == gwPv::connected;
+    pthread_mutex_unlock ( &this->lock );
+    return conn;
+}
+
+// create the upstream channels of new PVs (not holding the lock:
+// connection callbacks take it)
+void gateway::createChannels ()
+{
+    for ( size_t i = 0; i < this->toCreate.size (); i++ ) {
+        gwPv * pv = this->toCreate[i];
+        chid ch;
+        if ( ca_create_channel ( pv->name.c_str (), connectionHandler, pv,
+                CA_PRIORITY_DEFAULT, &ch ) != ECA_NORMAL ) {
+            fprintf ( stderr, "ca_create_channel failed\n" );
+            exit ( 1 );
+        }
+        pthread_mutex_lock ( &this->lock );
+        pv->ch = ch;
+        pthread_mutex_unlock ( &this->lock );
+        this->created++;
+    }
+    if ( ! this->toCreate.empty () ) {
+        ca_flush_io ();
+    }
+    this->toCreate.clear ();
+}
+
+void gateway::connectionHandler ( struct connection_handler_args args )
+{
+    gw.connection ( * static_cast < gwPv * > ( ca_puser ( args.chid ) ),
+        args.op == CA_OP_CONN_UP );
+}
+
+void gateway::connection ( gwPv & pv, bool up )
+{
+    std::vector < pendingReply > replies;
+    pthread_mutex_lock ( &this->lock );
+    if ( up ) {
+        if ( pv.state == gwPv::dead ) {
+            this->connectedLate++;
+        }
+        pv.state = gwPv::connected;
+        replies.swap ( pv.pending );
+    }
+    else {
+        pv.state = gwPv::dead;
+    }
+    pv.since = now ();
+    pthread_mutex_unlock ( &this->lock );
+    for ( size_t i = 0; i < replies.size (); i++ ) {
+        this->sendReply ( replies[i] );
+    }
+}
+
+// asynchronous search reply, one datagram each (as the CA server library)
+void gateway::sendReply ( const pendingReply & r )
+{
+    std::string msg;
+    putHdr ( msg, CA_PROTO_VERSION, 0, r.seqValid,
+        CA_MINOR_PROTOCOL_REVISION, r.seq, 0 );
+    putHdr ( msg, CA_PROTO_SEARCH, 8, cfg.port, 0, 0xffffffffu, r.cid );
+    char minor[8] = { 0 };
+    ca_uint16_t v = htons ( CA_MINOR_PROTOCOL_REVISION );
+    memcpy ( minor, &v, sizeof ( v ) );
+    msg.append ( minor, sizeof ( minor ) );
+    sendto ( this->udpTx, msg.data (), msg.size (), 0,
+        ( const sockaddr * ) &r.addr, sizeof ( r.addr ) );
+    __sync_fetch_and_add ( &this->asyncReplies, 1ul );
+}
+
+// as the CA gateway's connect cleanup: once per connect timeout,
+// PVs connecting for longer become dead, dead PVs are forgotten
+// after the dead timeout
+void gateway::housekeeping ()
+{
+    double t = now ();
+    if ( t < this->nextHousekeeping ) {
+        return;
+    }
+    this->nextHousekeeping = t + cfg.connectTimeout;
+    std::vector < gwPv * > forget;
+    pthread_mutex_lock ( &this->lock );
+    for ( std::map < std::string, gwPv * >::iterator it = this->pvs.begin ();
+            it != this->pvs.end (); ) {
+        gwPv * pv = it->second;
+        if ( pv->state == gwPv::connecting && pv->ch &&
+                t - pv->since >= cfg.connectTimeout ) {
+            pv->state = gwPv::dead;
+            pv->since = t;
+            this->discarded += pv->pending.size ();
+            pv->pending.clear ();
+            this->timedOut++;
+        }
+        if ( pv->state == gwPv::dead && t - pv->since >= cfg.deadTimeout ) {
+            forget.push_back ( pv );
+            this->pvs.erase ( it++ );
+        }
+        else {
+            ++it;
+        }
+    }
+    pthread_mutex_unlock ( &this->lock );
+    for ( size_t i = 0; i < forget.size (); i++ ) {
+        ca_clear_channel ( forget[i]->ch );
+        delete forget[i];
+        this->forgotten++;
+    }
+}
+
+void gateway::report ()
+{
+    unsigned long connected = 0u;
+    pthread_mutex_lock ( &this->lock );
+    for ( std::map < std::string, gwPv * >::iterator it = this->pvs.begin ();
+            it != this->pvs.end (); ++it ) {
+        if ( it->second->state == gwPv::connected ) {
+            connected++;
+        }
+    }
+    pthread_mutex_unlock ( &this->lock );
+    printf ( "STAT gwCreated %lu\n", this->created );
+    printf ( "STAT gwConnected %lu\n", connected );
+    printf ( "STAT gwImmediate %lu\n", this->immediate );
+    printf ( "STAT gwAsyncReplies %lu\n", this->asyncReplies );
+    printf ( "STAT gwTimedOut %lu\n", this->timedOut );
+    printf ( "STAT gwDiscarded %lu\n", this->discarded );
+    printf ( "STAT gwConnectedLate %lu\n", this->connectedLate );
+    printf ( "STAT gwForgotten %lu\n", this->forgotten );
+}
+
 struct event {
     double t;
     bool start;         // start, or down for 'duration'
@@ -611,7 +902,17 @@ void usage ()
         "  -d <ms>     search reply delay (default 0)\n"
         "  -Q <n>      incoming datagram queue size (default unlimited)\n"
         "  -R <n>      datagrams served per second (default unlimited)\n"
+        "  -N <n>      names served per second (default unlimited),\n"
+        "              serving a datagram takes 1/R + names/N seconds\n"
+        "  -S <f>-<l>[/<k>]\n"
+        "              -d -Q -R -N apply only to IOCs f, f+k, ... l (default all)\n"
         "  -B          no beacons\n"
+        "  -r <port>   repeater port for beacons\n"
+        "  -G          simulate a CA gateway (one server, -n and -p ignored),\n"
+        "              upstream configured by EPICS_CA_... variables\n"
+        "  -A <addr>   own address (default 127.0.x.y by IOC index)\n"
+        "  -C <s>      gateway connect timeout (default 1)\n"
+        "  -D <s>      gateway dead timeout (default 120)\n"
         "  -o <s>      time base starts this long after program start\n"
         "  -t <s>      run time after time base start (default 30)\n"
         "  -e start:<t>:<first>-<last>\n"
@@ -639,8 +940,16 @@ int main ( int argc, char ** argv )
     cfg.offset = 0.0;
     cfg.runTime = 30.0;
     cfg.beacons = true;
+    cfg.nameRate = 0.0;
+    cfg.smallFirst = 0u;
+    cfg.smallLast = ~0u;
+    cfg.smallStep = 1u;
+    cfg.gateway = false;
+    cfg.address = 0;
+    cfg.connectTimeout = 1.0;
+    cfg.deadTimeout = 120.0;
 
-    while ( ( opt = getopt ( argc, argv, "n:p:P:d:Q:R:Bo:t:e:h" ) ) != -1 ) {
+    while ( ( opt = getopt ( argc, argv, "n:p:P:d:Q:R:N:S:Br:GA:C:D:o:t:e:h" ) ) != -1 ) {
         switch ( opt ) {
         case 'n': cfg.nIocs = atoi ( optarg ); break;
         case 'p': cfg.nPvs = atoi ( optarg ); break;
@@ -649,6 +958,18 @@ int main ( int argc, char ** argv )
         case 'Q': cfg.queueSize = atoi ( optarg ); break;
         case 'R': cfg.serviceRate = atof ( optarg ); break;
         case 'B': cfg.beacons = false; break;
+        case 'N': cfg.nameRate = atof ( optarg ); break;
+        case 'S':
+            if ( sscanf ( optarg, "%u-%u/%u", &cfg.smallFirst, &cfg.smallLast,
+                    &cfg.smallStep ) < 2 || cfg.smallStep < 1u ) {
+                usage ();
+            }
+            break;
+        case 'r': cfg.repeaterPort = atoi ( optarg ); break;
+        case 'G': cfg.gateway = true; break;
+        case 'A': cfg.address = optarg; break;
+        case 'C': cfg.connectTimeout = atof ( optarg ); break;
+        case 'D': cfg.deadTimeout = atof ( optarg ); break;
         case 'o': cfg.offset = atof ( optarg ); break;
         case 't': cfg.runTime = atof ( optarg ); break;
         case 'e': {
@@ -679,6 +1000,10 @@ int main ( int argc, char ** argv )
         usage ();
     }
     signal ( SIGPIPE, SIG_IGN );
+    if ( cfg.gateway ) {
+        cfg.nIocs = 1u;
+        gw.init ();
+    }
 
     tStart = now ();
 
@@ -780,5 +1105,8 @@ int main ( int argc, char ** argv )
     printf ( "STAT replies %lu\n", total.replies );
     printf ( "STAT creates %lu\n", total.creates );
     printf ( "STAT connections %lu\n", total.conns );
+    if ( cfg.gateway ) {
+        gw.report ();
+    }
     return 0;
 }
