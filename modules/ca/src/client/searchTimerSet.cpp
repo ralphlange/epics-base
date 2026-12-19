@@ -223,3 +223,9 @@ ca_uint32_t searchTimerSet::datagramSeqNumber (
 {
     return this->iiu.datagramSeqNumber ( guard );
 }
+
+unsigned searchTimerSet::channelsAwaitingConnect (
+    epicsGuard < epicsMutex > & guard ) const
+{
+    return this->iiu.channelsAwaitingConnect ( guard );
+}

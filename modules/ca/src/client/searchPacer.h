@@ -10,10 +10,15 @@
  *
  * Search requests are sent in slots at a fixed cadence. Like TCP's
  * congestion window, a window limits the names in flight: names that
- * were sent, but are neither answered nor judged yet. Throughput thus
- * follows window / latency, whether replies are delayed by small IOCs
- * queueing requests or by gateways that reply only once they have
- * connected the PV upstream.
+ * were sent, but are neither answered nor judged yet. A backlog of
+ * channels found by search but not yet connected (more than half the
+ * window: the client or its circuits do not keep up) reduces the
+ * window by up to half, so that a slow circuit does not stop the
+ * search for other servers' names. Throughput thus follows
+ * window / latency, whether replies are delayed by small IOCs queueing
+ * requests or by gateways that reply only once they have connected
+ * the PV upstream, and the search does not outrun the client's own
+ * channel creation.
  *
  * Replies are attributed to the slot that sent the request using the
  * datagram sequence numbers echoed by servers. A slot is judged once
@@ -60,10 +65,20 @@ public:
         inFlight ( 0u ), newest ( 0u ), nSlots ( 0u ), rttSampled ( false ),
         nGood ( 0u ), nBad ( 0u ), nLate ( 0u ) {}
 
-    // names the next slot may send
-    unsigned budget () const
+    // names the next slot may send, given the number of channels
+    // found by search but not yet connected: up to half the window
+    // they are normal, beyond that a backlog that reduces the budget,
+    // by at most half the window
+    unsigned budget ( unsigned awaitingConnect = 0u ) const
     {
-        double room = this->windowSize - this->inFlight;
+        double backlog = awaitingConnect - this->windowSize / 2.0;
+        if ( backlog < 0.0 ) {
+            backlog = 0.0;
+        }
+        if ( backlog > this->windowSize / 2.0 ) {
+            backlog = this->windowSize / 2.0;
+        }
+        double room = this->windowSize - this->inFlight - backlog;
         return room > 0.0 ? unsigned ( room ) : 0u;
     }
 

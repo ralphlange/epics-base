@@ -183,6 +183,9 @@ public:
         const char *pformat, ... );
     unsigned channelCount (
         epicsGuard < epicsMutex > & );
+    // channels found by search whose creation is not yet confirmed
+    unsigned channelsAwaitingConnect (
+        epicsGuard < epicsMutex > & ) const;
     void disconnectAllChannels (
         epicsGuard < epicsMutex > & cbGuard,
         epicsGuard < epicsMutex > & guard, class udpiiu & );

@@ -287,6 +287,8 @@ private:
         epicsGuard < epicsMutex > &, const epicsTime & currentTime );
     ca_uint32_t datagramSeqNumber (
         epicsGuard < epicsMutex > & ) const;
+    unsigned channelsAwaitingConnect (
+        epicsGuard < epicsMutex > & ) const;
 
     // disconnectGovernorNotify
     void govExpireNotify (

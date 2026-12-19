@@ -60,6 +60,7 @@ private:
     void updateRTTE ( epicsGuard < epicsMutex > &, double rtte );
     bool datagramFlush ( epicsGuard < epicsMutex > &, const epicsTime & );
     ca_uint32_t datagramSeqNumber ( epicsGuard < epicsMutex > & ) const;
+    unsigned channelsAwaitingConnect ( epicsGuard < epicsMutex > & ) const;
 
     searchTimerSet ( const searchTimerSet & ); // not implemented
     searchTimerSet & operator = ( const searchTimerSet & ); // not implemented
