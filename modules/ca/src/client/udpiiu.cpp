@@ -1370,3 +1370,9 @@ ca_uint32_t udpiiu::datagramSeqNumber (
     return this->sequenceNumber;
 }
 
+unsigned udpiiu::channelsAwaitingConnect (
+    epicsGuard < epicsMutex > & guard ) const
+{
+    return this->cacRef.channelsAwaitingConnect ( guard );
+}
+

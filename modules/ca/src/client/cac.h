@@ -179,6 +179,7 @@ public:
 
     // diagnostics
     unsigned circuitCount ( epicsGuard < epicsMutex > & ) const;
+    unsigned channelsAwaitingConnect ( epicsGuard < epicsMutex > & ) const;
     void show ( epicsGuard < epicsMutex > &, unsigned level ) const;
     int printFormated (
         epicsGuard < epicsMutex > & callbackControl,

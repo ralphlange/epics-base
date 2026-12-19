@@ -525,13 +525,25 @@ void testPacerLatency ()
         }
     }
     testOk ( sent == 2u * perDg, "one window (%u names) per round trip", sent );
+
+    // a backlog of channels awaiting connection reduces the budget
+    // beyond half the window, by at most half the window
+    searchPacer p2;
+    testOk ( p2.budget ( perDg / 2u ) == perDg,
+        "up to half the window awaiting connection is normal (%u)",
+        p2.budget ( perDg / 2u ) );
+    testOk ( p2.budget ( perDg / 2u + 10u ) == perDg - 10u,
+        "beyond that, the backlog reduces the budget (%u)",
+        p2.budget ( perDg / 2u + 10u ) );
+    testOk ( p2.budget ( 1000u ) == perDg / 2u,
+        "by at most half the window (%u)", p2.budget ( 1000u ) );
 }
 
 } // namespace
 
 MAIN ( searchRingTest )
 {
-    testPlan ( 66 );
+    testPlan ( 69 );
     testBackoffSchedule ();
     testInstallAtCursor ();
     testCohortSplitting ();

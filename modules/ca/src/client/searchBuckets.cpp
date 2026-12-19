@@ -234,8 +234,8 @@ epicsTimerNotify::expireStatus searchBuckets::paceExpire (
     this->pacer.evaluate ( now, this->pacer.horizon ( slotPeriod ) );
 
     ca_uint32_t seqBegin = this->iiu.datagramSeqNumber ( guard );
-    searcher search ( this->iiu, guard, currentTime,
-        searchPacer::maxBurst, this->pacer.budget () );
+    searcher search ( this->iiu, guard, currentTime, searchPacer::maxBurst,
+        this->pacer.budget ( this->iiu.channelsAwaitingConnect ( guard ) ) );
     bool allSent = this->ring.sendDue ( search );
     if ( this->iiu.datagramFlush ( guard, currentTime ) ) {
         search.nDatagrams++;

@@ -24,6 +24,8 @@ Small IOCs and the client's own receive buffer are not overwhelmed
 by bursts, and replies that CA gateways send late (once they have
 connected the PV upstream) are not taken for losses,
 which makes chains of gateways much faster when they use `RING` too.
+A backlog of channels found but not yet connected slows the search down,
+so that it does not outrun the client's own channel creation.
 `EPICS_CA_MAX_SEARCH_PERIOD` only applies to the `LEGACY` algorithm.
 
 The new API call `ca_search_hurry_up()` lets an application ask for

@@ -45,6 +45,10 @@ public:
         const epicsTime & currentTime ) = 0;
     virtual ca_uint32_t datagramSeqNumber (
         epicsGuard < epicsMutex > & ) const = 0;
+    // channels found by search whose circuits have not yet confirmed
+    // their creation
+    virtual unsigned channelsAwaitingConnect (
+        epicsGuard < epicsMutex > & ) const = 0;
 };
 
 class searchStrategy {

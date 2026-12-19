@@ -2124,6 +2124,14 @@ unsigned tcpiiu::channelCount ( epicsGuard < epicsMutex > & guard )
     return this->channelCountTot;
 }
 
+unsigned tcpiiu::channelsAwaitingConnect (
+    epicsGuard < epicsMutex > & guard ) const
+{
+    guard.assertIdenticalMutex ( this->mutex );
+    return this->createReqPend.count () + this->createRespPend.count () +
+        this->v42ConnCallbackPend.count ();
+}
+
 void tcpiiu::uninstallChanDueToSuccessfulSearchResponse (
     epicsGuard < epicsMutex > & guard, nciu & chan,
     const class epicsTime & currentTime )

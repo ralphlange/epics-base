@@ -408,6 +408,20 @@ unsigned cac::circuitCount (
     return this->circuitList.count ();
 }
 
+// channels found by search, but not yet connected by their circuit
+unsigned cac::channelsAwaitingConnect (
+    epicsGuard < epicsMutex > & guard ) const
+{
+    guard.assertIdenticalMutex ( this->mutex );
+    unsigned n = 0u;
+    tsDLIterConst < tcpiiu > iter = this->circuitList.firstIter ();
+    while ( iter.valid () ) {
+        n += iter->channelsAwaitingConnect ( guard );
+        iter++;
+    }
+    return n;
+}
+
 void cac::show (
     epicsGuard < epicsMutex > & guard, unsigned level ) const
 {
