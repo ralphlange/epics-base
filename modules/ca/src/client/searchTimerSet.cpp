@@ -94,7 +94,7 @@ searchTimerSet::searchTimerSet (
     for ( unsigned i = 0; i < this->nTimers; i++ ) {
         this->ppSearchTmr[i] =
             new searchTimer ( *this, timerQueue, i, mutex,
-                i > this->beaconAnomalyTimerIndex );
+                i > this->beaconAnomalyTimerIndex, this->maxPeriod );
     }
 }
 
