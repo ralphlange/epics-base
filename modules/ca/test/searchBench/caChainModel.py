@@ -33,7 +33,8 @@ of days instead of hours):
   splitting, fast revolution on a beacon anomaly; due channels sent in 32 ms
   slots, limited by a window of names in flight (horizon learned from the
   reply delays, halved at most once per horizon, grows by the names of good
-  slots).
+  slots); while hardly anything is answered (idle), the rate is limited to
+  max(100 names/s, unresolved channels / EPICS_CA_MAX_SEARCH_PERIOD).
 - The gateway next to the IOCs sees a beacon anomaly when they restart.
 - IOCs answer every search while up.
 
@@ -279,6 +280,8 @@ NAMES_PER_DG_W = 32            # window units (searchPacer::namesPerDatagram)
 MIN_WINDOW = NAMES_PER_DG_W
 MAX_WINDOW = 4 * MAX_BURST * NAMES_PER_DG_W
 HISTORY = 256
+IDLE_MIN_RATE = 100.0    # names/s, 0: no idle rate limit
+IDLE_PERIOD = 300.0      # EPICS_CA_MAX_SEARCH_PERIOD
 
 
 class Pacer:
@@ -378,6 +381,8 @@ class Ring:
         self.pacer = Pacer()
         self.slotId = 0
         self.namesSent = 0
+        self.idleCredit = 0.0
+        self.idleLast = sim.t
         self.tickGen = 0
         self.sim.at(sim.t + TICK, self.tick, self.tickGen)
 
@@ -480,6 +485,16 @@ class Ring:
         now = self.sim.t
         self.pacer.evaluate(now, self.pacer.horizon(SLOT))
         budget = self.pacer.budget(0)
+        if IDLE_MIN_RATE:
+            # searchBuckets::paceExpire: idle rate limit
+            rate = max(IDLE_MIN_RATE, len(self.node) / IDLE_PERIOD)
+            self.idleCredit = min(self.idleCredit + rate * (now - self.idleLast),
+                                  max(rate * SLOT, 2.0 * NAMES_PER_DG_W))
+            self.idleLast = now
+            if self.pacer.ratioAvg < 1.0 / 64.0 and not self.fastLeft:
+                # full datagrams only
+                budget = 0 if self.idleCredit < NAMES_PER_DG_W \
+                    else min(budget, int(self.idleCredit))
         names = []
         maxNames = min(budget, MAX_BURST * self.perDg)
         while self.due and len(names) < maxNames:
@@ -489,6 +504,8 @@ class Ring:
                 continue
             names.append(pv)
             self.reinsert(pv)
+        if IDLE_MIN_RATE:
+            self.idleCredit = max(self.idleCredit - len(names), 0.0)
         if names:
             self.slotId += 1
             self.pacer.slotSent(self.slotId, now, len(names))
@@ -676,6 +693,9 @@ def main():
     ap.add_argument('--cap', type=float, default=0.0,
                     help='LEGACY: cap periods at EPICS_CA_MAX_SEARCH_PERIOD (e.g. 300), '
                          '0: uncapped (as before the cap was added)')
+    ap.add_argument('--idlerate', type=float, default=100.0,
+                    help='RING: minimum idle search rate (names/s), 0: no idle limit '
+                         '(as before the limit was added)')
     ap.add_argument('--seed', type=int, default=1,
                     help='random jitter (latencies, reaction times +-50%%) '
                          'and restart phase within the second; 0: none')
@@ -692,7 +712,8 @@ def main():
                     help='gateway inactive/disconnect timeout (default as ca-gateway)')
     a = ap.parse_args()
 
-    global MAX_PERIOD, JITTER
+    global MAX_PERIOD, JITTER, IDLE_MIN_RATE
+    IDLE_MIN_RATE = a.idlerate
     MAX_PERIOD = a.cap if a.cap > 0 else None
     if a.seed > 0:
         random.seed(a.seed)

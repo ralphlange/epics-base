@@ -34,6 +34,7 @@ public:
     static const double initialDelay;       // 10 ms
     static const double hurryUpHoldoff;     // 30 s
     static const double slotPeriod;         // 32 ms
+    static const double minIdleRate;        // 100 names/s
 
     searchBuckets ( searchStrategyNotify &, epicsTimerQueue &, epicsMutex & );
     ~searchBuckets ();
@@ -100,6 +101,9 @@ private:
     epicsTimer & initialTimer;
     epicsTimer & paceTimer;
     const epicsTime timeBase;   // for the pacer's times
+    const double maxPeriod;     // EPICS_CA_MAX_SEARCH_PERIOD
+    double idleCredit;          // names that may be sent while idle
+    double idleLast;            // time of the last credit update
     epicsTime lastHurryUp;
     bool initialTimerArmed;
     bool paceTimerArmed;

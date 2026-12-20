@@ -24,39 +24,7 @@
 #include "udpiiu.h"
 #include "searchTimerSet.h"
 
-static const double maxSearchPeriodDefault = 5.0 * 60.0; // seconds
-static const double maxSearchPeriodLowerLimit = 60.0; // seconds
 static const double beaconAnomalySearchPeriod = 5.0; // seconds
-
-static
-double getMaxPeriod()
-{
-    double maxPeriod = maxSearchPeriodDefault;
-
-    if ( envGetConfigParamPtr ( & EPICS_CA_MAX_SEARCH_PERIOD ) ) {
-        long longStatus = envGetDoubleConfigParam (
-            & EPICS_CA_MAX_SEARCH_PERIOD, & maxPeriod );
-        if ( ! longStatus && finite ( maxPeriod ) && maxPeriod > 0.0 ) {
-            if ( maxPeriod < maxSearchPeriodLowerLimit ) {
-                epicsPrintf ( "\"%s\" out of range (low)\n",
-                                EPICS_CA_MAX_SEARCH_PERIOD.name );
-                maxPeriod = maxSearchPeriodLowerLimit;
-                epicsPrintf ( "Setting \"%s\" = %f seconds\n",
-                    EPICS_CA_MAX_SEARCH_PERIOD.name, maxPeriod );
-            }
-        }
-        else {
-            /* Reset to default on parse error or out of range value */
-            maxPeriod = maxSearchPeriodDefault;
-            epicsPrintf ( "EPICS \"%s\" was not a positive real number\n",
-                            EPICS_CA_MAX_SEARCH_PERIOD.name );
-            epicsPrintf ( "Setting \"%s\" = %f seconds\n",
-                EPICS_CA_MAX_SEARCH_PERIOD.name, maxPeriod );
-        }
-    }
-
-    return maxPeriod;
-}
 
 static
 unsigned getNTimers(double maxPeriod)
@@ -80,7 +48,7 @@ searchTimerSet::searchTimerSet (
     epicsTimerQueue & timerQueue,
     epicsMutex & mutex ) :
     iiu ( iiuIn ),
-    maxPeriod ( getMaxPeriod () ),
+    maxPeriod ( searchStrategy::maxSearchPeriod () ),
     nTimers ( getNTimers ( maxPeriod ) ),
     beaconAnomalyTimerIndex ( 0 ),
     ppSearchTmr ( new searchTimer * [nTimers] )
