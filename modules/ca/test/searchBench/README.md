@@ -4,9 +4,11 @@ Compares the CA client search algorithms (`EPICS_CA_SEARCH_ALGORITHM`
 `LEGACY` and `RING`) in a set of scenarios, entirely on the loopback
 interface (Linux only, as it needs all of 127.0.0.0/8 on `lo`).
 
-If the system diverts loopback traffic to 127.0.0.1 (WSL2 in mirrored
-networking mode does), the driver runs itself in a private network
-namespace (`unshare -rn`, needs unprivileged user namespaces).
+If possible, the driver runs itself in a private network namespace
+(`unshare -rn`, needs unprivileged user namespaces), so that concurrent
+runs do not see each other, and the loopback interface is a plain one
+even where the system diverts traffic to 127.0.0.1 (WSL2 in mirrored
+networking mode does, at times).
 
     make                          # builds searchBenchIoc, searchBenchClient
     perl searchBench.pl --list    # scenarios
@@ -47,6 +49,27 @@ The full run takes about an hour and a quarter. The programs are not run by
   between client and IOCs, tier k using ports P+2k and P+2k+1 with its
   own caRepeater; `--gwalgo` selects the gateways' search algorithm.
   `--repeat N` reports the run with the median t90.
+
+## Real CA gateways
+
+`realGateways.pl` reproduces reconnection through real CA gateways after
+a long IOC outage:
+
+    client -> gateway 1 -> gateway 2 -> gateway 3 -> 20 softIocs (150k PVs)
+
+The client (`searchBenchClient -f`) connects all PVs, then all IOCs are
+shut down for longer than the gateways' time constants (`--down`, the
+gateways' inactive/disconnect timeout is scaled down by `--inactive`),
+then they all restart at once (`--observe`). It needs `ca-gateway`
+(`--gateway`, built against this EPICS base to run RING in the
+gateways: `--gwalgo RING`), runs in a private network namespace (with a
+dummy interface, as the gateways' CA server needs one that broadcasts),
+and reports how the client reconnects and the search load at the
+client and at the IOCs (`searchBenchIoc -n 0` observers). `--casw`
+logs the beacons seen at each tier. A system suspend invalidates a
+run and is flagged.
+
+    perl realGateways.pl --algo LEGACY --down 1200 --observe 1800
 
 ## Metrics
 

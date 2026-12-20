@@ -181,20 +181,21 @@ my @scenarios = (
         [ 'long', 120, 180, 60, 120 ] )),
 );
 
-# Some systems divert loopback traffic to 127.0.0.1 (e.g. WSL in mirrored
-# networking mode), losing the simulated IOCs' replies to the client.
-# Then run in a private network namespace (needs unprivileged user
-# namespaces), where the loopback interface is a plain one.
-if (!$list && !loopbackWorks()) {
-    die "Datagrams from 127.0.1.1 to 127.0.0.1 are lost, even in a private "
-      . "network namespace\n" if $ENV{SEARCHBENCH_NETNS};
-    print STDERR "Loopback diverts traffic to 127.0.0.1, "
-               . "running in a private network namespace\n";
+# Run in a private network namespace if possible (needs unprivileged
+# user namespaces): concurrent runs on the same ports do not see each
+# other, and the loopback interface is a plain one. Some systems divert
+# loopback traffic to 127.0.0.1 (e.g. WSL in mirrored networking mode),
+# sometimes losing the simulated IOCs' replies to the client.
+if (!$list && !$ENV{SEARCHBENCH_NETNS}) {
     $ENV{SEARCHBENCH_NETNS} = 1;
-    exec 'unshare', '-rn', 'sh', '-c', 'ip link set lo up && exec "$0" "$@"',
-        $^X, $0, @origArgs;
-    die "Can't run unshare: $!\n";
+    if (system('unshare -rn true 2>/dev/null') == 0) {
+        exec 'unshare', '-rn', 'sh', '-c', 'ip link set lo up && exec "$0" "$@"',
+            $^X, $0, @origArgs;
+    }
+    print STDERR "No private network namespace, using the host's loopback\n";
 }
+die "Datagrams from 127.0.1.1 to 127.0.0.1 are lost\n"
+    if !$list && !loopbackWorks();
 
 sub loopbackWorks {
     my $rx = IO::Socket::INET->new(Proto => 'udp', LocalAddr => '127.0.0.1')
