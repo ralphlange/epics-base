@@ -10,13 +10,15 @@
  *
  * Creates channels for the PVs served by searchBenchIoc (names
  * "sb<ioc>:<pv>") plus optional nonexistent ones ("sbmissing:<n>"),
- * and records connection state changes in time bins.
+ * or for the names listed in a file, and records connection state
+ * changes in time bins.
  * The search algorithm is selected by EPICS_CA_SEARCH_ALGORITHM.
  *
  * Output (stdout, parsed by searchBench.pl):
  *   CREATED <seconds>               time taken to create the channels
  *   BIN <t_start> <n_up> <n_down>   for every bin with changes
  *   ATTEMPTS <min> <mean> <max>     search attempts of missing channels
+ *   PROGRESS <t> <connected>        every -s seconds (if given)
  *   RESULT <connected> <expected>   at the end
  *
  * Author: Ralph Lange
@@ -29,6 +31,7 @@
 #include "cadef.h"
 #include "epicsAtomic.h"
 #include "epicsGetopt.h"
+#include "epicsString.h"
 #include "epicsThread.h"
 #include "epicsTime.h"
 
@@ -70,19 +73,24 @@ static void usage(void)
         "  -m <n>    nonexistent PVs (default 0)\n"
         "  -t <sec>  run time (default 30)\n"
         "  -c <sec>  create channels at this time (default 0)\n"
-        "  -H <sec>  call ca_search_hurry_up() at this time\n");
+        "  -H <sec>  call ca_search_hurry_up() at this time\n"
+        "  -f <file> PV names to connect, one per line (instead of -i -p -m)\n"
+        "  -s <sec>  print the number of connected channels this often\n");
 }
 
 int main(int argc, char **argv)
 {
     int nIocs = 1, nPvs = 100, nMissing = 0;
     double duration = 30.0, createAt = 0.0, hurryAt = -1.0;
+    double progress = 0.0, nextProgress;
+    const char *nameFile = NULL;
+    char **names = NULL;
     size_t nChans, i, bin;
     chid *chans;
     char name[64];
     int opt;
 
-    while ((opt = getopt(argc, argv, "i:p:m:t:c:H:h")) != -1) {
+    while ((opt = getopt(argc, argv, "i:p:m:t:c:H:f:s:h")) != -1) {
         switch (opt) {
         case 'i': nIocs = atoi(optarg); break;
         case 'p': nPvs = atoi(optarg); break;
@@ -90,11 +98,41 @@ int main(int argc, char **argv)
         case 't': duration = atof(optarg); break;
         case 'c': createAt = atof(optarg); break;
         case 'H': hurryAt = atof(optarg); break;
+        case 'f': nameFile = optarg; break;
+        case 's': progress = atof(optarg); break;
         default: usage(); return 1;
         }
     }
 
     nChans = (size_t) nIocs * nPvs + nMissing;
+    if (nameFile) {
+        FILE *f = fopen(nameFile, "r");
+        size_t cap = 1024;
+        if (!f) {
+            perror(nameFile);
+            return 1;
+        }
+        names = malloc(cap * sizeof(char *));
+        nChans = 0;
+        while (names && fgets(name, sizeof(name), f)) {
+            name[strcspn(name, "\r\n")] = '\0';
+            if (!name[0])
+                continue;
+            if (nChans == cap) {
+                cap *= 2;
+                names = realloc(names, cap * sizeof(char *));
+                if (!names)
+                    break;
+            }
+            names[nChans++] = epicsStrDup(name);
+        }
+        fclose(f);
+        if (!names) {
+            fprintf(stderr, "out of memory\n");
+            return 1;
+        }
+        nMissing = 0;
+    }
     nBins = (size_t) (duration / BIN_WIDTH) + 2;
     chans = calloc(nChans, sizeof(chid));
     binUp = calloc(nBins, sizeof(int));
@@ -112,7 +150,9 @@ int main(int argc, char **argv)
         epicsThreadSleep(0.01);
 
     for (i = 0; i < nChans; i++) {
-        if (i < (size_t) nIocs * nPvs)
+        if (names)
+            strcpy(name, names[i]);
+        else if (i < (size_t) nIocs * nPvs)
             sprintf(name, "sb%d:%d", (int) (i / nPvs), (int) (i % nPvs));
         else
             sprintf(name, "sbmissing:%d", (int) (i - (size_t) nIocs * nPvs));
@@ -127,8 +167,16 @@ int main(int argc, char **argv)
             epicsThreadSleep(0.01);
         ca_search_hurry_up();
     }
-    while (elapsed() < duration)
+    nextProgress = progress;
+    while (elapsed() < duration) {
         epicsThreadSleep(0.05);
+        if (progress > 0.0 && elapsed() >= nextProgress) {
+            printf("PROGRESS %.0f %d\n", nextProgress,
+                epicsAtomicGetIntT(&nConnected));
+            fflush(stdout);
+            nextProgress += progress;
+        }
+    }
 
     for (bin = 0; bin < nBins; bin++) {
         int up = epicsAtomicGetIntT(&binUp[bin]);
@@ -148,7 +196,7 @@ int main(int argc, char **argv)
         printf("ATTEMPTS %u %.1f %u\n", amin, (double) sum / nMissing, amax);
     }
     printf("RESULT %d %lu\n", epicsAtomicGetIntT(&nConnected),
-        (unsigned long) nIocs * nPvs);
+        (unsigned long) (names ? nChans : (size_t) nIocs * nPvs));
     fflush(stdout);
 
     /* skip channel cleanup, ca_context_destroy() does it */

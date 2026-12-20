@@ -895,7 +895,7 @@ void usage ()
 {
     fprintf ( stderr,
         "usage: searchBenchIoc [options]\n"
-        "  -n <n>      number of IOCs (default 1)\n"
+        "  -n <n>      number of IOCs (default 1, 0: only observe the search load)\n"
         "  -p <n>      PVs per IOC (default 100)\n"
         "  -P <port>   server port (default EPICS_CA_SERVER_PORT or 5064),\n"
         "              repeater port is EPICS_CA_REPEATER_PORT or port+1\n"
@@ -996,7 +996,8 @@ int main ( int argc, char ** argv )
         env = getenv ( "EPICS_CA_REPEATER_PORT" );
         cfg.repeaterPort = env ? atoi ( env ) : cfg.port + 1u;
     }
-    if ( cfg.nIocs < 1u || cfg.nIocs > 254u * 254u ) {
+    // -n 0: only the passive observer
+    if ( cfg.nIocs > 254u * 254u ) {
         usage ();
     }
     signal ( SIGPIPE, SIG_IGN );
