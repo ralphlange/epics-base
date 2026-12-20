@@ -71,6 +71,15 @@ run and is flagged.
 
     perl realGateways.pl --algo LEGACY --down 1200 --observe 1800
 
+## Model
+
+`caChainModel.py` is a discrete-event model of the same chain (LEGACY
+and RING search, CA gateway PV states and timeouts), calibrated and
+validated with `realGateways.pl` (see its header). It predicts outages
+of days, which the real setup can't run:
+
+    python3 caChainModel.py --down 259200 --observe 14400
+
 ## Metrics
 
 - *tN*: time until N% of the PVs of the IOCs concerned are connected,
