@@ -80,6 +80,8 @@ public:
     // create the strategy selected by EPICS_CA_SEARCH_ALGORITHM
     static searchStrategy * create (
         searchStrategyNotify &, epicsTimerQueue &, epicsMutex & );
+    // EPICS_CA_MAX_SEARCH_PERIOD (validated, in seconds)
+    static double maxSearchPeriod ();
 };
 
 #endif // ifndef INC_searchStrategy_H

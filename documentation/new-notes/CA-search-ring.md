@@ -26,7 +26,12 @@ connected the PV upstream) are not taken for losses,
 which makes chains of gateways much faster when they use `RING` too.
 A backlog of channels found but not yet connected slows the search down,
 so that it does not outrun the client's own channel creation.
-`EPICS_CA_MAX_SEARCH_PERIOD` only applies to the `LEGACY` algorithm.
+While (hardly) none of the searches are answered, e.g. during a long outage,
+the search rate is limited to what it takes to search for every unresolved
+channel once per `EPICS_CA_MAX_SEARCH_PERIOD` (but at least 100 names per
+second), except during the fast search after a beacon anomaly: searching
+faster would find nothing, and CA gateways would multiply that load on the
+way to the IOCs.
 
 The new API call `ca_search_hurry_up()` lets an application ask for
 an expedited search of all unresolved channels, e.g. after creating

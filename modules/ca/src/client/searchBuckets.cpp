@@ -23,6 +23,7 @@ const double searchBuckets::fastTickPeriod = 0.2;
 const double searchBuckets::initialDelay = 0.01;
 const double searchBuckets::hurryUpHoldoff = 30.0;
 const double searchBuckets::slotPeriod = 0.032;
+const double searchBuckets::minIdleRate = 100.0;
 
 searchBuckets::searchBuckets (
     searchStrategyNotify & iiuIn,
@@ -36,6 +37,9 @@ searchBuckets::searchBuckets (
     initialTimer ( queueIn.createTimer () ),
     paceTimer ( queueIn.createTimer () ),
     timeBase ( epicsTime::getCurrent () ),
+    maxPeriod ( searchStrategy::maxSearchPeriod () ),
+    idleCredit ( 0.0 ),
+    idleLast ( 0.0 ),
     lastHurryUp ( epicsTime::getCurrent () ),
     initialTimerArmed ( false ),
     paceTimerArmed ( false ),
@@ -233,15 +237,51 @@ epicsTimerNotify::expireStatus searchBuckets::paceExpire (
     const double now = currentTime - this->timeBase;
     this->pacer.evaluate ( now, this->pacer.horizon ( slotPeriod ) );
 
+    unsigned budget =
+        this->pacer.budget ( this->iiu.channelsAwaitingConnect ( guard ) );
+
+    // While (hardly) nothing is answered, search for every unresolved
+    // channel at least once per EPICS_CA_MAX_SEARCH_PERIOD, but not
+    // faster than needed for that: searching faster finds nothing,
+    // and CA gateways would multiply the load. Full datagrams only,
+    // as every server processes every (broadcast) datagram. Not during
+    // a fast revolution: a beacon anomaly shows that a server (re)started.
+    double idleRate = this->ring.count () / this->maxPeriod;
+    if ( idleRate < minIdleRate ) {
+        idleRate = minIdleRate;
+    }
+    double maxCredit = idleRate * slotPeriod;
+    if ( maxCredit < 2.0 * searchPacer::namesPerDatagram ) {
+        maxCredit = 2.0 * searchPacer::namesPerDatagram;
+    }
+    this->idleCredit += idleRate * ( now - this->idleLast );
+    if ( this->idleCredit > maxCredit ) {
+        this->idleCredit = maxCredit;
+    }
+    this->idleLast = now;
+    unsigned maxDatagrams = searchPacer::maxBurst;
+    if ( this->pacer.idle () && ! this->ring.expedited () ) {
+        maxDatagrams = unsigned ( this->idleCredit / searchPacer::namesPerDatagram );
+        if ( budget > this->idleCredit ) {
+            budget = unsigned ( this->idleCredit );
+        }
+        if ( ! maxDatagrams ) {
+            budget = 0u;
+        }
+    }
+
     ca_uint32_t seqBegin = this->iiu.datagramSeqNumber ( guard );
-    searcher search ( this->iiu, guard, currentTime, searchPacer::maxBurst,
-        this->pacer.budget ( this->iiu.channelsAwaitingConnect ( guard ) ) );
+    searcher search ( this->iiu, guard, currentTime, maxDatagrams, budget );
     bool allSent = this->ring.sendDue ( search );
     if ( this->iiu.datagramFlush ( guard, currentTime ) ) {
         search.nDatagrams++;
     }
     ca_uint32_t seqEnd = this->iiu.datagramSeqNumber ( guard ) - 1u;
     this->pacer.slotSent ( now, seqBegin, seqEnd, search.nNames );
+    this->idleCredit -= search.nNames;
+    if ( this->idleCredit < 0.0 ) {
+        this->idleCredit = 0.0;
+    }
 
     if ( allSent ) {
         this->paceTimerArmed = false;
@@ -316,9 +356,11 @@ void searchBuckets::show ( unsigned level ) const
         this->ring.dueCount (), this->pacer.namesInFlight (),
         this->pacer.window (), this->pacer.windowThreshold (),
         this->pacer.horizon ( slotPeriod ) );
-    ::printf ( "\treply ratio avg %.2f, slots good %lu congested %lu, "
+    ::printf ( "\treply ratio avg %.2f%s, slots good %lu congested %lu, "
         "late replies %lu\n",
-        this->pacer.replyRatioAverage (), this->pacer.goodSlots (),
+        this->pacer.replyRatioAverage (),
+        this->pacer.idle () ? " (idle: rate limited)" : "",
+        this->pacer.goodSlots (),
         this->pacer.congestedSlots (), this->pacer.lateReplies () );
     if ( level > 0u ) {
         for ( unsigned i = 0u; i < searchRing < nciu > :: ringSize; i++ ) {

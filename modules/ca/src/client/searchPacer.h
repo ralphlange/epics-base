@@ -37,6 +37,12 @@
  *   at most once per horizon: only slots sent after the last reduction
  *   reduce the window again.
  *
+ * The pacer is idle when hardly any of the recent searches were
+ * answered (an outage, names that no server has): the caller then
+ * limits the search rate, as searching faster would find nothing,
+ * while a client behind CA gateways would multiply that load at
+ * every gateway.
+ *
  * This class has no timers and does no I/O, it is driven by
  * searchBuckets and can be unit tested standalone.
  *
@@ -207,6 +213,8 @@ public:
         }
     }
 
+    // hardly any of the recent searches answered
+    bool idle () const { return this->ratioAvg < idleRatio (); }
     double window () const { return this->windowSize; }
     double windowThreshold () const { return this->threshold; }
     unsigned namesInFlight () const { return this->inFlight; }
@@ -230,6 +238,7 @@ private:
     static double tolerance () { return 1.0 / 64.0; }
     static double averagingWeight () { return 1.0 / 8.0; }
     static double initialHorizon () { return 1.0; }
+    static double idleRatio () { return 1.0 / 64.0; }
     static double maxHorizon () { return 5.0; }
 
     // delay of a slot's last reply, or of a late reply

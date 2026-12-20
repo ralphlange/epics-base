@@ -477,6 +477,7 @@ void testPacer ()
 
     // only nonexistent names: the average adapts, the window is not frozen
     searchPacer missing;
+    testOk ( ! missing.idle (), "not idle at first" );
     for ( unsigned i = 0u; i < 60u; i++ ) {
         sendSlot ( missing, t, seq, missing.budget (), 0u, 0.0 );
         t += 1.0;
@@ -486,6 +487,15 @@ void testPacer ()
         "reply ratio average adapted (%.3f)", missing.replyRatioAverage () );
     testOk ( missing.window () > searchPacer::minWindow,
         "window grows when no names are found (%.0f)", missing.window () );
+    testOk ( missing.idle (), "idle when nothing is answered" );
+    // names found again: no longer idle
+    for ( unsigned i = 0u; i < 2u; i++ ) {
+        sendSlot ( missing, t, seq, 100u, 100u, 0.01 );
+        t += 1.0;
+        missing.evaluate ( t, missing.horizon ( period ) );
+    }
+    testOk ( ! missing.idle (), "not idle once names are found (ratio avg %.3f)",
+        missing.replyRatioAverage () );
 }
 
 // Throughput follows window / latency (e.g. gateways replying late)
@@ -543,7 +553,7 @@ void testPacerLatency ()
 
 MAIN ( searchRingTest )
 {
-    testPlan ( 69 );
+    testPlan ( 72 );
     testBackoffSchedule ();
     testInstallAtCursor ();
     testCohortSplitting ();

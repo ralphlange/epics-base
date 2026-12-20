@@ -658,8 +658,9 @@ discovering a new server.</p>
 seconds is determined by the EPICS_CA_MAX_SEARCH_PERIOD environment
 variable.</p>
 
-<p>EPICS_CA_MAX_SEARCH_PERIOD applies only to the LEGACY search algorithm
-(see <a href="#SearchAlgo">Selecting the Search Algorithm</a>).</p>
+<p>With the RING search algorithm (see <a href="#SearchAlgo">Selecting the
+Search Algorithm</a>), EPICS_CA_MAX_SEARCH_PERIOD limits the search rate while
+hardly any searches are answered, see there.</p>
 
 <p>See also <a href="#Client1">When a Client Does not See the Server's
 Beacon</a>.</p>
@@ -694,7 +695,13 @@ EPICS_CA_SEARCH_ALGORITHM environment variable (case insensitive):</p>
     so that small servers and the client's own receive buffer are not
     overwhelmed by bursts, while late replies (e.g. from CA gateways
     that reply once they have connected the PV upstream) are not taken
-    for losses.</dd>
+    for losses.
+    While hardly any of the searches are answered, e.g. during a long
+    outage, the search rate is limited to what it takes to search for every
+    unresolved channel once per EPICS_CA_MAX_SEARCH_PERIOD, but at least
+    100 names per second, except while all channels are searched for once
+    more after a beacon anomaly: searching faster would find nothing, and
+    CA gateways would multiply that load on the way to the IOCs.</dd>
 </dl>
 
 <p>Any other value prints a warning and selects LEGACY.</p>
