@@ -2550,15 +2550,22 @@ int camessage ( struct client *client )
         if ( msgsize > client->recv.maxstk ) {
             casExpandRecvBuffer ( client, msgsize );
             if ( msgsize > client->recv.maxstk ) {
-                if (client->proto==IPPROTO_TCP) {
-                    SEND_LOCK(client);
-                    send_err ( &msg, ECA_TOLARGE, client,
-                        "CAS: Server unable to load large request message. Max bytes=%lu",
-                        rsrvSizeofLargeBufTCP );
-                    SEND_UNLOCK(client);
-                    log_header ( "CAS: server unable to load large request message",
-                        client, &msg, nmsg );
+                if (client->proto==IPPROTO_UDP) {
+                    /* A message can't extend beyond its datagram, so there is
+                     * nothing to drain. This client struct is shared by all
+                     * UDP peers: drop only the current datagram.
+                     */
+                    client->recv.stk = client->recv.cnt;
+                    status = RSRV_ERROR;
+                    break;
                 }
+                SEND_LOCK(client);
+                send_err ( &msg, ECA_TOLARGE, client,
+                    "CAS: Server unable to load large request message. Max bytes=%lu",
+                    rsrvSizeofLargeBufTCP );
+                SEND_UNLOCK(client);
+                log_header ( "CAS: server unable to load large request message",
+                    client, &msg, nmsg );
                 assert ( client->recv.cnt <= client->recv.maxstk );
                 assert ( msgsize >= bytes_left );
                 client->recvBytesToDrain = msgsize - bytes_left;
