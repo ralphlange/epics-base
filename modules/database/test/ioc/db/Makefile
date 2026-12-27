@@ -213,6 +213,13 @@ testHarness_SRCS += dbCompleteRecordTest.c
 TESTFILES += ../dbCompleteRecordTest.db
 TESTS += dbCompleteRecordTest
 
+# Needs the CA server and the loopback interface, thus not part of testHarness
+TESTPROD_HOST += rsrvMsgSizeTest
+rsrvMsgSizeTest_SRCS += rsrvMsgSizeTest.c
+rsrvMsgSizeTest_SRCS += dbTestIoc_registerRecordDeviceDriver.cpp
+rsrvMsgSizeTest_SYS_LIBS_WIN32 += ws2_32
+TESTS += rsrvMsgSizeTest
+
 # This runs all the test programs in a known working order:
 testHarness_SRCS += epicsRunDbTests.c
 
