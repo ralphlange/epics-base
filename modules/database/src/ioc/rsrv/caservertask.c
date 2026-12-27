@@ -1436,6 +1436,11 @@ void casExpandBuffer ( struct message_buffer *buf, ca_uint32_t size, int sendbuf
         return; /* shouldn't happen */
 
     } else if(!rsrvLargeBufFreeListTCP) {
+        // too large to be rounded up without wrapping around to zero.
+        // leave the buffer as it is, callers check maxstk
+        if (size > 0xfffff000u)
+            return;
+
         // round up to multiple of 4K
         size = ((size-1)|0xfff)+1;
 
